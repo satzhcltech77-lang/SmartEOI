@@ -130,7 +130,7 @@ router.get('/rules/results/:applicationId', async (req, res, next) => {
 
 router.get('/rules', async (req, res, next) => {
   try {
-    const pool = await poolPromise;
+    const pool = await getPool();
     const result = await pool.request().query(`
       SELECT b.*, p.parameter_id,p.parameter_name,p.parameter_value,p.data_type,p.unit
       FROM dbo.Business_Rules b
@@ -147,7 +147,7 @@ router.post('/notifications/draft', async (req, res, next) => {
   try {
     const { applicationId, templateCode, recipientEmail, reason, caseSummary, missingItems, effectiveDate } = req.body;
     if (!applicationId || !templateCode) return res.status(400).json({ error: 'applicationId and templateCode are required' });
-    const pool = await poolPromise;
+    const pool = await getPool();
     const result = await pool.request()
       .input('ApplicationId', sql.BigInt, applicationId)
       .input('TemplateCode', sql.VarChar(50), templateCode)
