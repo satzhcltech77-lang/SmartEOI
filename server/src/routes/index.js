@@ -143,6 +143,132 @@ router.get('/rules', async (req, res, next) => {
   }
 });
 
+router.get('/underwriting/users', async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    const result = await pool.request().query(`
+      SELECT user_id, username, display_name, email, user_role
+      FROM dbo.App_Users
+      WHERE is_active = 1
+        AND LOWER(user_role) = N'underwriter'
+      ORDER BY display_name, username
+    `);
+    res.json(result.recordset);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/underwriting', async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    const result = await pool.request().query(`
+      SELECT
+        a.application_id, a.case_id, a.first_name, a.last_name,
+        a.member_id, a.product, a.requested_amount,
+        u.ID AS underwriting_id, u.AISummary AS ai_summary,
+        u.FailureReason AS failure_reason,
+        u.Recommendation AS recommendation,
+        u.EmailSubject AS email_subject,
+        u.EmailBody AS email_body,
+        u.CreatedDate AS created_date
+      FROM dbo.EOI_Applications a
+      OUTER APPLY (
+        SELECT TOP (1) ID, AISummary, FailureReason, Recommendation,
+          EmailSubject, EmailBody, CreatedDate
+        FROM dbo.EOI_Underwriting_AI
+        WHERE ApplicationID = a.application_id
+        ORDER BY CreatedDate DESC, ID DESC
+      ) u
+      ORDER BY a.application_id DESC
+    `);
+    res.json(result.recordset);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put('/underwriting/:applicationId', async (req, res, next) => {
+  try {
+    const applicationId = Number(req.params.applicationId);
+    if (!Number.isSafeInteger(applicationId) || applicationId < 1) {
+      const error = new Error('Invalid application id');
+      error.status = 400;
+      throw error;
+    }
+
+    const text = (value, maxLength) => {
+      if (value == null) return null;
+      const normalized = String(value).trim();
+      if (maxLength && normalized.length > maxLength) {
+        const error = new Error(`Value exceeds the ${maxLength} character limit`);
+        error.status = 400;
+        throw error;
+      }
+      return normalized || null;
+    };
+
+    const body = req.body || {};
+    const aiSummary = text(body.aiSummary);
+    const failureReason = text(body.failureReason);
+    const recommendation = text(body.recommendation, 500);
+    const emailSubject = text(body.emailSubject, 500);
+    const emailBody = text(body.emailBody);
+    const pool = await getPool();
+    const application = await pool.request()
+      .input('ApplicationId', sql.Int, applicationId)
+      .query('SELECT application_id FROM dbo.EOI_Applications WHERE application_id = @ApplicationId');
+
+    if (!application.recordset.length) {
+      const error = new Error('Application not found');
+      error.status = 404;
+      throw error;
+    }
+
+    const result = await pool.request()
+      .input('ApplicationId', sql.Int, applicationId)
+      .input('AISummary', sql.NVarChar(sql.MAX), aiSummary)
+      .input('FailureReason', sql.NVarChar(sql.MAX), failureReason)
+      .input('Recommendation', sql.NVarChar(500), recommendation)
+      .input('EmailSubject', sql.NVarChar(500), emailSubject)
+      .input('EmailBody', sql.NVarChar(sql.MAX), emailBody)
+      .query(`
+        MERGE dbo.EOI_Underwriting_AI WITH (HOLDLOCK) AS target
+        USING (SELECT @ApplicationId AS ApplicationID) AS source
+          ON target.ApplicationID = source.ApplicationID
+        WHEN MATCHED THEN UPDATE SET
+          AISummary = @AISummary,
+          FailureReason = @FailureReason,
+          Recommendation = @Recommendation,
+          EmailSubject = @EmailSubject,
+          EmailBody = @EmailBody
+        WHEN NOT MATCHED THEN INSERT (
+          ApplicationID, AISummary, FailureReason, Recommendation,
+          EmailSubject, EmailBody, CreatedDate
+        ) VALUES (
+          @ApplicationId, @AISummary, @FailureReason, @Recommendation,
+          @EmailSubject, @EmailBody, SYSUTCDATETIME()
+        );
+
+        SELECT TOP (1)
+          ID AS underwriting_id,
+          ApplicationID AS application_id,
+          AISummary AS ai_summary,
+          FailureReason AS failure_reason,
+          Recommendation AS recommendation,
+          EmailSubject AS email_subject,
+          EmailBody AS email_body,
+          CreatedDate AS created_date
+        FROM dbo.EOI_Underwriting_AI
+        WHERE ApplicationID = @ApplicationId
+        ORDER BY ID DESC;
+      `);
+    res.json(result.recordset[0]);
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/notifications/draft', async (req, res, next) => {
   try {
     const { applicationId, templateCode, recipientEmail, reason, caseSummary, missingItems, effectiveDate } = req.body;
