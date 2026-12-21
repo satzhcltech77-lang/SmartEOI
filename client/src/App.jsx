@@ -143,7 +143,7 @@ export default function App() {
 function Underwriting({ setError }) {
   const [items, setItems] = useState([]);
   const [users, setUsers] = useState([]);
-  const [selected, setSelected] = useState(null);
+  const [selectedId, setSelectedId] = useState('');
   const [underwriterId, setUnderwriterId] = useState('');
   const [draft, setDraft] = useState({});
   const [saving, setSaving] = useState(false);
@@ -155,14 +155,29 @@ function Underwriting({ setError }) {
         setItems(records);
         setUsers(activeUsers);
         setUnderwriterId(activeUsers[0]?.user_id ? String(activeUsers[0].user_id) : '');
+        setSelectedId(records[0]?.application_id ? String(records[0].application_id) : '');
       })
       .catch(error => setError(error.message));
   }, [setError]);
 
+  const selected = items.find(row => String(row.application_id) === selectedId);
   const underwriter = users.find(user => String(user.user_id) === underwriterId);
 
-  function editRecord(row) {
-    setSelected(row);
+  useEffect(() => {
+    if (!selected) return;
+    setDraft({
+      aiSummary: selected.ai_summary || '',
+      failureReason: selected.failure_reason || '',
+      recommendation: selected.recommendation || '',
+      emailSubject: selected.email_subject || '',
+      emailBody: selected.email_body || ''
+    });
+  }, [selectedId, items]);
+
+  function selectCase(applicationId) {
+    const row = items.find(item => String(item.application_id) === applicationId);
+    setSelectedId(applicationId);
+    if (!row) return;
     setDraft({
       aiSummary: row.ai_summary || '',
       failureReason: row.failure_reason || '',
@@ -171,6 +186,13 @@ function Underwriting({ setError }) {
       emailBody: row.email_body || ''
     });
     setStatus('');
+  }
+
+  function copyEmail() {
+    const email = `${draft.emailSubject || ''}\n\n${draft.emailBody || ''}`;
+    navigator.clipboard?.writeText(email)
+      .then(() => setStatus('Email copied.'))
+      .catch(() => setError('Unable to copy the email.'));
   }
 
   async function saveRecord(event) {
@@ -187,7 +209,6 @@ function Underwriting({ setError }) {
       setItems(records => records.map(row =>
         String(row.application_id) === String(selected.application_id) ? { ...row, ...saved } : row
       ));
-      setSelected(row => ({ ...row, ...saved }));
       setStatus('Underwriting details saved.');
     } catch (error) {
       setError(error.message);
@@ -202,36 +223,32 @@ function Underwriting({ setError }) {
 
   return <>
     <h1>Underwriting</h1><div className="sub">Human review and automatically prepared reason-based email</div>
+    <div className="case-picker">
+      <select value={selectedId} onChange={event => selectCase(event.target.value)}>
+        {!items.length && <option value="">No underwriting cases</option>}
+        {items.map(row => <option key={row.application_id} value={row.application_id}>
+          {row.case_id} · {row.first_name} {row.last_name}
+        </option>)}
+      </select>
+    </div>
     <div className="underwriting-layout">
-      <div className="card underwriting-grid">
-        <h2>Underwriting records</h2>
-        <div className="scroll"><table><thead><tr>
-          <th>Case</th><th>Applicant</th><th>Member</th><th>Coverage</th>
-          <th>AI summary</th><th>Failure reason</th><th>Recommendation</th>
-          <th>Email subject</th><th>Created</th><th>Action</th>
-        </tr></thead><tbody>
-          {items.map(row => <tr key={row.application_id}>
-            <td>{row.case_id}</td>
-            <td>{row.first_name} {row.last_name}</td>
-            <td>{row.member_id || '—'}</td>
-            <td>{money(row.requested_amount)}</td>
-            <td className="truncate">{row.ai_summary || '—'}</td>
-            <td className="truncate">{row.failure_reason || '—'}</td>
-            <td className="truncate">{row.recommendation || '—'}</td>
-            <td className="truncate">{row.email_subject || '—'}</td>
-            <td>{row.created_date ? new Date(row.created_date).toLocaleDateString() : '—'}</td>
-            <td><button className="btn primary" onClick={() => editRecord(row)}>Edit</button></td>
-          </tr>)}
-          {!items.length && <tr><td colSpan="10" className="empty">No underwriting applications found.</td></tr>}
-        </tbody></table></div>
+      <div className="card referral-summary">
+        <h2>Referral summary</h2>
+        {!selected && <div className="empty">Select a case to view its referral summary.</div>}
+        {selected && <div className="summary-grid">
+          <div className="summary-field"><b>Case</b>{selected.case_id}</div>
+          <div className="summary-field"><b>Applicant</b>{selected.first_name} {selected.last_name}</div>
+          <div className="summary-field"><b>Coverage</b>{money(selected.requested_amount)}</div>
+          <div className="summary-field"><b>MIB</b>{selected.failure_reason || 'Pending report'}</div>
+          <div className="summary-field"><b>Prior history</b>{selected.ai_summary || 'Pending reference data'}</div>
+        </div>}
       </div>
 
       <div className="card underwriting-editor">
         <h2>Underwriter action</h2>
-        {!selected && <div className="empty">Select an application from the grid to review it.</div>}
+        {!selected && <div className="empty">Select a case to prepare an underwriting action.</div>}
         {selected && <form onSubmit={saveRecord}>
-          <div className="selected-case">{selected.case_id} · {selected.first_name} {selected.last_name}</div>
-          <label>Underwriter
+          <label>Application user
             <select value={underwriterId} onChange={event => setUnderwriterId(event.target.value)}>
               {!users.length && <option value="">No active underwriters</option>}
               {users.map(user => <option key={user.user_id} value={user.user_id}>
@@ -239,14 +256,17 @@ function Underwriting({ setError }) {
               </option>)}
             </select>
           </label>
-          {underwriter && <div className="user-detail">{underwriter.email || 'No email'} · {underwriter.user_role}</div>}
-          <label>AI summary<textarea value={draft.aiSummary || ''} onChange={event => updateDraft('aiSummary', event.target.value)} /></label>
-          <label>Failure reason<textarea value={draft.failureReason || ''} onChange={event => updateDraft('failureReason', event.target.value)} /></label>
-          <label>Recommendation<textarea value={draft.recommendation || ''} maxLength="500" onChange={event => updateDraft('recommendation', event.target.value)} /></label>
+          <label>Recipient email (demo)<input value={underwriter?.email || ''} readOnly /></label>
+          <div className="user-detail">Use the verified application user email when connected to case data.</div>
           <label>Email subject<input value={draft.emailSubject || ''} maxLength="500" onChange={event => updateDraft('emailSubject', event.target.value)} /></label>
           <label>Email body<textarea value={draft.emailBody || ''} onChange={event => updateDraft('emailBody', event.target.value)} /></label>
-          <div className="form-actions"><button className="btn primary" disabled={saving}>{saving ? 'Saving...' : 'Save underwriting details'}</button></div>
+          <label>Recommendation<textarea value={draft.recommendation || ''} maxLength="500" onChange={event => updateDraft('recommendation', event.target.value)} /></label>
+          <div className="form-actions">
+            <button type="button" className="btn" onClick={copyEmail}>Copy email</button>
+            <button className="btn primary" disabled={saving}>{saving ? 'Saving...' : 'Save underwriting details'}</button>
+          </div>
           {status && <div className="status" role="status">{status}</div>}
+          <div className="draft-note">Draft only. No email is sent. Human review is required before customer communication.</div>
         </form>}
       </div>
     </div>
