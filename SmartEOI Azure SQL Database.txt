@@ -1,0 +1,505 @@
+/* SmartEOI Azure SQL Database - remaining tables only.
+   Assumes dbo.EOI_Applications already exists exactly as supplied.
+   Reference data and rules must be loaded from the authoritative workbook/SOP.
+*/
+SET NOCOUNT ON;
+GO
+-- Add key to existing table if absent (required for foreign keys).
+IF NOT EXISTS (SELECT 1 FROM sys.key_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.EOI_Applications') AND type='PK')
+BEGIN
+ ALTER TABLE dbo.EOI_Applications ADD CONSTRAINT PK_EOI_Applications PRIMARY KEY CLUSTERED (application_id);
+END;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.EOI_Applications') AND name=N'IX_EOI_Applications_Case')
+ CREATE INDEX IX_EOI_Applications_Case ON dbo.EOI_Applications(case_id);
+GO
+IF OBJECT_ID(N'dbo.Group_Master',N'U') IS NULL
+CREATE TABLE dbo.Group_Master (
+ group_master_id BIGINT IDENTITY PRIMARY KEY,
+ group_id NVARCHAR(100) NOT NULL,
+ division_id NVARCHAR(100) NOT NULL,
+ planholder NVARCHAR(250) NULL,
+ group_status NVARCHAR(50) NULL,
+ division_status NVARCHAR(50) NULL,
+ situs_state NVARCHAR(20) NULL,
+ case_type NVARCHAR(50) NULL,
+ eligibility_system NVARCHAR(50) NULL,
+ group_effective_date DATE NULL,
+ source_data NVARCHAR(MAX) NULL,
+ CONSTRAINT UQ_Group_Master UNIQUE(group_id,division_id)
+);
+GO
+IF OBJECT_ID(N'dbo.Group_Benefits',N'U') IS NULL
+CREATE TABLE dbo.Group_Benefits (
+ benefit_id BIGINT IDENTITY PRIMARY KEY,
+ group_id NVARCHAR(100) NOT NULL,
+ division_id NVARCHAR(100) NULL,
+ class_id NVARCHAR(100) NULL,
+ product NVARCHAR(200) NOT NULL,
+ benefit_offered BIT NULL,
+ guaranteed_issue_amount DECIMAL(18,2) NULL,
+ maximum_coverage_amount DECIMAL(18,2) NULL,
+ minimum_hours DECIMAL(8,2) NULL,
+ spouse_max_percentage DECIMAL(6,3) NULL,
+ effective_from DATE NULL,
+ effective_to DATE NULL,
+ source_data NVARCHAR(MAX) NULL
+);
+GO
+IF OBJECT_ID(N'dbo.Group_Notes',N'U') IS NULL
+CREATE TABLE dbo.Group_Notes (
+ note_id BIGINT IDENTITY PRIMARY KEY,
+ group_id NVARCHAR(100) NOT NULL,
+ division_id NVARCHAR(100) NULL,
+ class_id NVARCHAR(100) NULL,
+ note_type NVARCHAR(100) NULL,
+ note_text NVARCHAR(MAX) NOT NULL,
+ effective_from DATE NULL,
+ effective_to DATE NULL,
+ is_active BIT NOT NULL DEFAULT 1
+);
+GO
+IF OBJECT_ID(N'dbo.Current_Members',N'U') IS NULL
+CREATE TABLE dbo.Current_Members (
+ current_member_id BIGINT IDENTITY PRIMARY KEY,
+ member_id NVARCHAR(100) NOT NULL,
+ group_id NVARCHAR(100) NULL,
+ division_id NVARCHAR(100) NULL,
+ class_id NVARCHAR(100) NULL,
+ first_name NVARCHAR(200) NULL,
+ last_name NVARCHAR(200) NULL,
+ date_of_birth DATE NULL,
+ ssn_masked NVARCHAR(30) NULL,
+ date_of_hire DATE NULL,
+ eligibility_date DATE NULL,
+ employment_status NVARCHAR(60) NULL,
+ hours_per_week DECIMAL(8,2) NULL,
+ applicant_type NVARCHAR(50) NULL,
+ dependent_relationship NVARCHAR(50) NULL,
+ dependent_eligible BIT NULL,
+ product NVARCHAR(200) NULL,
+ current_coverage_amount DECIMAL(18,2) NULL,
+ email_address NVARCHAR(320) NULL,
+ source_data NVARCHAR(MAX) NULL
+);
+GO
+IF OBJECT_ID(N'dbo.Prior_EOI_History',N'U') IS NULL
+CREATE TABLE dbo.Prior_EOI_History (
+ history_id BIGINT IDENTITY PRIMARY KEY,
+ member_id NVARCHAR(100) NOT NULL,
+ case_id NVARCHAR(100) NULL,
+ product NVARCHAR(200) NULL,
+ application_date DATE NULL,
+ decision_date DATE NULL,
+ decision NVARCHAR(60) NULL,
+ requested_amount DECIMAL(18,2) NULL,
+ approved_amount DECIMAL(18,2) NULL,
+ disclosed_conditions NVARCHAR(MAX) NULL,
+ source_data NVARCHAR(MAX) NULL
+);
+GO
+IF OBJECT_ID(N'dbo.EOI_MIB_Reports',N'U') IS NULL
+CREATE TABLE dbo.EOI_MIB_Reports (
+ mib_report_id BIGINT IDENTITY PRIMARY KEY,
+ application_id BIGINT NULL REFERENCES dbo.EOI_Applications(application_id),
+ case_id NVARCHAR(100) NULL,
+ member_id NVARCHAR(100) NULL,
+ report_date DATE NULL,
+ mib_hit BIT NULL,
+ automated_uw_result NVARCHAR(60) NULL,
+ referred_conditions NVARCHAR(MAX) NULL,
+ requirements NVARCHAR(MAX) NULL,
+ extracted_content NVARCHAR(MAX) NULL,
+ created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+);
+GO
+IF OBJECT_ID(N'dbo.Business_Rules',N'U') IS NULL
+CREATE TABLE dbo.Business_Rules (
+ rule_id VARCHAR(10) NOT NULL PRIMARY KEY,
+ rule_name NVARCHAR(200) NOT NULL,
+ rule_description NVARCHAR(MAX) NULL,
+ priority_order INT NOT NULL UNIQUE CHECK(priority_order BETWEEN 1 AND 20),
+ is_enabled BIT NOT NULL DEFAULT 1,
+ is_mandatory BIT NOT NULL DEFAULT 0,
+ rule_version INT NOT NULL DEFAULT 1,
+ updated_by NVARCHAR(200) NULL,
+ updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+);
+GO
+IF OBJECT_ID(N'dbo.Rule_Parameters',N'U') IS NULL
+CREATE TABLE dbo.Rule_Parameters (
+ parameter_id BIGINT IDENTITY PRIMARY KEY,
+ rule_id VARCHAR(10) NOT NULL REFERENCES dbo.Business_Rules(rule_id),
+ parameter_name NVARCHAR(100) NOT NULL,
+ parameter_value NVARCHAR(500) NOT NULL,
+ data_type VARCHAR(30) NOT NULL CHECK(data_type IN ('INT','DECIMAL','BIT','DATE','STRING')),
+ unit NVARCHAR(50) NULL,
+ CONSTRAINT UQ_Rule_Parameters UNIQUE(rule_id,parameter_name)
+);
+GO
+IF OBJECT_ID(N'dbo.Rule_Change_History',N'U') IS NULL
+CREATE TABLE dbo.Rule_Change_History (
+ change_id BIGINT IDENTITY PRIMARY KEY,
+ rule_id VARCHAR(10) NOT NULL REFERENCES dbo.Business_Rules(rule_id),
+ old_configuration NVARCHAR(MAX) NULL,
+ new_configuration NVARCHAR(MAX) NOT NULL,
+ change_reason NVARCHAR(1000) NOT NULL,
+ changed_by NVARCHAR(200) NOT NULL,
+ changed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+);
+GO
+IF OBJECT_ID(N'dbo.EOI_Rule_Results',N'U') IS NULL
+CREATE TABLE dbo.EOI_Rule_Results (
+ result_id BIGINT IDENTITY PRIMARY KEY,
+ application_id BIGINT NOT NULL REFERENCES dbo.EOI_Applications(application_id),
+ rule_id VARCHAR(10) NOT NULL REFERENCES dbo.Business_Rules(rule_id),
+ rule_version INT NOT NULL,
+ checked_parameter NVARCHAR(200) NOT NULL,
+ observed_value NVARCHAR(1000) NULL,
+ expected_value NVARCHAR(1000) NULL,
+ result VARCHAR(10) NOT NULL CHECK(result IN ('Pass','Fail','Pending','N/A')),
+ explanation NVARCHAR(MAX) NULL,
+ evaluated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+);
+GO
+IF OBJECT_ID(N'dbo.EOI_Decisions',N'U') IS NULL
+CREATE TABLE dbo.EOI_Decisions (
+ decision_id BIGINT IDENTITY PRIMARY KEY,
+ application_id BIGINT NOT NULL REFERENCES dbo.EOI_Applications(application_id),
+ recommended_action NVARCHAR(40) NOT NULL CHECK(recommended_action IN ('Approve','Close','Follow Up','Send to Underwriting')),
+ decision_reason NVARCHAR(MAX) NOT NULL,
+ is_final BIT NOT NULL DEFAULT 0,
+ reviewer_id NVARCHAR(200) NULL,
+ reviewed_at DATETIME2 NULL,
+ created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+ CONSTRAINT CK_EOI_Decisions_Review CHECK(is_final=0 OR (reviewer_id IS NOT NULL AND reviewed_at IS NOT NULL))
+);
+GO
+IF OBJECT_ID(N'dbo.EOI_Workflow',N'U') IS NULL
+CREATE TABLE dbo.EOI_Workflow (
+ workflow_id BIGINT IDENTITY PRIMARY KEY,
+ application_id BIGINT NOT NULL REFERENCES dbo.EOI_Applications(application_id),
+ stage_number TINYINT NOT NULL CHECK(stage_number BETWEEN 1 AND 6),
+ stage_name NVARCHAR(100) NOT NULL,
+ status NVARCHAR(50) NOT NULL DEFAULT 'Pending',
+ assigned_to NVARCHAR(200) NULL,
+ started_at DATETIME2 NULL,
+ completed_at DATETIME2 NULL,
+ follow_up_requested_at DATETIME2 NULL,
+ follow_up_due_at DATETIME2 NULL,
+ updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+);
+GO
+IF OBJECT_ID(N'dbo.EOI_Underwriting_Reviews',N'U') IS NULL
+CREATE TABLE dbo.EOI_Underwriting_Reviews (
+ review_id BIGINT IDENTITY PRIMARY KEY,
+ application_id BIGINT NOT NULL REFERENCES dbo.EOI_Applications(application_id),
+ reviewer_id NVARCHAR(200) NULL,
+ referral_reason NVARCHAR(MAX) NULL,
+ case_summary NVARCHAR(MAX) NULL,
+ review_status NVARCHAR(50) NOT NULL DEFAULT 'Pending',
+ medical_decision NVARCHAR(30) NULL CHECK(medical_decision IN ('Approve','Decline','Request Information')),
+ decision_rationale NVARCHAR(MAX) NULL,
+ decided_at DATETIME2 NULL,
+ CONSTRAINT CK_UW_Human_Decision CHECK(medical_decision IS NULL OR (reviewer_id IS NOT NULL AND decided_at IS NOT NULL AND decision_rationale IS NOT NULL))
+);
+GO
+IF OBJECT_ID(N'dbo.EOI_Notifications',N'U') IS NULL
+CREATE TABLE dbo.EOI_Notifications (
+ notification_id BIGINT IDENTITY PRIMARY KEY,
+ application_id BIGINT NOT NULL REFERENCES dbo.EOI_Applications(application_id),
+ recipient_email NVARCHAR(320) NULL,
+ subject NVARCHAR(500) NOT NULL,
+ body NVARCHAR(MAX) NOT NULL,
+ notification_type NVARCHAR(60) NULL,
+ status NVARCHAR(30) NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Approved','Sent','Failed')),
+ approved_by NVARCHAR(200) NULL,
+ sent_at DATETIME2 NULL,
+ created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+ CONSTRAINT CK_Notification_Sent CHECK(status <> 'Sent' OR (approved_by IS NOT NULL AND sent_at IS NOT NULL))
+);
+GO
+IF OBJECT_ID(N'dbo.Mock_Zeus_Coverage',N'U') IS NULL
+CREATE TABLE dbo.Mock_Zeus_Coverage (
+ coverage_id BIGINT IDENTITY PRIMARY KEY,
+ application_id BIGINT NOT NULL REFERENCES dbo.EOI_Applications(application_id),
+ member_id NVARCHAR(100) NOT NULL,
+ product NVARCHAR(200) NOT NULL,
+ approved_amount DECIMAL(18,2) NOT NULL,
+ effective_date DATE NULL,
+ coding_status NVARCHAR(30) NOT NULL DEFAULT 'Pending',
+ coded_at DATETIME2 NULL,
+ coded_by NVARCHAR(200) NULL
+);
+GO
+IF OBJECT_ID(N'dbo.EOI_Audit_Log',N'U') IS NULL
+CREATE TABLE dbo.EOI_Audit_Log (
+ audit_id BIGINT IDENTITY PRIMARY KEY,
+ application_id BIGINT NULL REFERENCES dbo.EOI_Applications(application_id),
+ event_type NVARCHAR(100) NOT NULL,
+ event_details NVARCHAR(MAX) NULL,
+ actor_id NVARCHAR(200) NULL,
+ event_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+ before_json NVARCHAR(MAX) NULL,
+ after_json NVARCHAR(MAX) NULL
+);
+GO
+-- Useful indexes for work queues, case details, and rule validation.
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Current_Members') AND name='IX_Current_Members_Member')
+ CREATE INDEX IX_Current_Members_Member ON dbo.Current_Members(member_id,group_id);
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Prior_EOI_History') AND name='IX_Prior_EOI_History_Member')
+ CREATE INDEX IX_Prior_EOI_History_Member ON dbo.Prior_EOI_History(member_id,application_date DESC);
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Group_Benefits') AND name='IX_Group_Benefits_Lookup')
+ CREATE INDEX IX_Group_Benefits_Lookup ON dbo.Group_Benefits(group_id,division_id,class_id,product);
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.EOI_Rule_Results') AND name='IX_EOI_Rule_Results_Application')
+ CREATE INDEX IX_EOI_Rule_Results_Application ON dbo.EOI_Rule_Results(application_id,rule_id);
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.EOI_Workflow') AND name='IX_EOI_Workflow_Stage')
+ CREATE INDEX IX_EOI_Workflow_Stage ON dbo.EOI_Workflow(stage_number,status,application_id);
+GO
+-- Seed rule names and initial 1..20 order only; rule definitions and values must be verified against workbook.
+WITH R AS (
+ SELECT * FROM (VALUES
+ ('E-01','Member eligibility',1),('E-02','Form version',2),('E-03','Form completeness',3),
+ ('E-04','Late entrant',4),('E-05','EOI requirement',5),('E-06','Health answers',6),
+ ('E-07','MIB / automated review',7),('E-08','Approval authority',8),('E-09','Case routing',9),
+ ('E-10','Spouse coverage limit',10),('E-11','Stacked application',11),('E-12','Prior decline',12),
+ ('E-13','Duplicate application',13),('E-14','Missing information',14),('E-15','Auto-approval coding',15),
+ ('E-16','BMI referral',16),('E-17','Analyst SLA',17),('E-18','Decision output',18),
+ ('E-19','Plan offered',19),('E-20','Member validation',20)
+ ) AS v(rule_id,rule_name,priority_order)
+)
+INSERT dbo.Business_Rules(rule_id,rule_name,priority_order,is_mandatory)
+SELECT r.rule_id,r.rule_name,r.priority_order,
+ CASE WHEN r.rule_id IN ('E-01','E-06','E-07','E-16','E-18','E-20') THEN 1 ELSE 0 END
+FROM R r WHERE NOT EXISTS (SELECT 1 FROM dbo.Business_Rules b WHERE b.rule_id=r.rule_id);
+GO
+-- Parameter examples from SOP, added only when absent.
+INSERT dbo.Rule_Parameters(rule_id,parameter_name,parameter_value,data_type,unit)
+SELECT p.rule_id,p.parameter_name,p.parameter_value,p.data_type,p.unit
+FROM (VALUES
+ ('E-03','SignatureMaxAgeDays','90','INT','days'),
+ ('E-08','LifeUnder50Max','249999','DECIMAL','USD'),
+ ('E-08','Life50PlusMax','150000','DECIMAL','USD'),
+ ('E-08','LTDMonthlyMax','6000','DECIMAL','USD/month'),
+ ('E-11','StackedMonths','6','INT','months'),
+ ('E-14','MissingInfoDays','20','INT','days'),
+ ('E-16','BMIReferralThreshold','40','DECIMAL','BMI'),
+ ('E-17','AnalystSLABusinessDays','2','INT','business days')
+) p(rule_id,parameter_name,parameter_value,data_type,unit)
+WHERE NOT EXISTS (SELECT 1 FROM dbo.Rule_Parameters x WHERE x.rule_id=p.rule_id AND x.parameter_name=p.parameter_name);
+GO
+-- Example case details lookup (change case ID to suit).
+SELECT a.application_id,a.case_id,a.member_id,a.product,a.requested_amount,
+ r.rule_id,r.checked_parameter,r.result,r.explanation
+FROM dbo.EOI_Applications a
+LEFT JOIN dbo.EOI_Rule_Results r ON r.application_id=a.application_id
+WHERE a.case_id=N'EOI-001'
+ORDER BY r.result_id;
+GO
+
+/* SmartEOI: underwriting email templates for Azure SQL Database.
+   Run after SmartEOI_Remaining_Tables.sql. Safe to rerun.
+   Templates are drafts only; approval and sending must be controlled by the application.
+*/
+SET NOCOUNT ON;
+GO
+IF OBJECT_ID(N'dbo.EOI_Email_Templates',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.EOI_Email_Templates (
+  template_id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_EOI_Email_Templates PRIMARY KEY,
+  template_code VARCHAR(50) NOT NULL CONSTRAINT UQ_EOI_Email_Templates_Code UNIQUE,
+  template_name NVARCHAR(150) NOT NULL,
+  reason_code VARCHAR(50) NOT NULL,
+  subject_template NVARCHAR(500) NOT NULL,
+  body_template NVARCHAR(MAX) NOT NULL,
+  is_active BIT NOT NULL CONSTRAINT DF_EOI_Email_Templates_Active DEFAULT (1),
+  version_number INT NOT NULL CONSTRAINT DF_EOI_Email_Templates_Version DEFAULT (1),
+  updated_by NVARCHAR(200) NULL,
+  updated_at DATETIME2 NOT NULL CONSTRAINT DF_EOI_Email_Templates_Updated DEFAULT SYSUTCDATETIME()
+ );
+END;
+GO
+IF OBJECT_ID(N'dbo.EOI_Email_Template_History',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.EOI_Email_Template_History (
+  history_id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+  template_id INT NOT NULL REFERENCES dbo.EOI_Email_Templates(template_id),
+  old_subject NVARCHAR(500) NULL,
+  new_subject NVARCHAR(500) NULL,
+  old_body NVARCHAR(MAX) NULL,
+  new_body NVARCHAR(MAX) NULL,
+  change_reason NVARCHAR(1000) NOT NULL,
+  changed_by NVARCHAR(200) NOT NULL,
+  changed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+ );
+END;
+GO
+-- Initial templates. Placeholders: {{CaseID}}, {{ApplicantName}}, {{RequestedAmount}},
+-- {{Product}}, {{Reason}}, {{CaseSummary}}, {{MissingItems}}, {{EffectiveDate}}.
+INSERT dbo.EOI_Email_Templates
+ (template_code,template_name,reason_code,subject_template,body_template)
+SELECT x.template_code,x.template_name,x.reason_code,x.subject_template,x.body_template
+FROM (VALUES
+ (CAST('UW_REFERRAL' AS VARCHAR(50)),CAST(N'Underwriting referral notification' AS NVARCHAR(150)),CAST('REFERRAL' AS VARCHAR(50)),
+  CAST(N'EOI application under review | {{CaseID}}' AS NVARCHAR(500)),
+  CAST(N'Hello {{ApplicantName}},
+
+Your Evidence of Insurability application for {{Product}} with requested coverage of {{RequestedAmount}} has been referred for additional review.
+
+Case reference: {{CaseID}}
+Reason: {{Reason}}
+
+We will contact you if additional information is required. No final medical decision has been made.
+
+Regards,
+EOI Operations' AS NVARCHAR(MAX))),
+ ('UW_MISSING_INFO',N'Underwriting missing information request','MISSING_INFO',
+  N'Additional EOI information required | {{CaseID}}',
+  N'Hello {{ApplicantName}},
+
+We need additional information to continue reviewing your Evidence of Insurability application.
+
+Case reference: {{CaseID}}
+Requested coverage: {{RequestedAmount}}
+Information needed: {{MissingItems}}
+Reason: {{Reason}}
+
+Please provide the requested information using the approved secure channel. Do not reply with medical records or sensitive health information by ordinary email.
+
+Regards,
+EOI Operations'),
+ ('UW_APPROVAL',N'Underwriting approval notification','APPROVAL',
+  N'EOI approval confirmation | {{CaseID}}',
+  N'Hello {{ApplicantName}},
+
+Your Evidence of Insurability application has been approved following authorized review.
+
+Case reference: {{CaseID}}
+Product: {{Product}}
+Approved coverage: {{RequestedAmount}}
+Effective date: {{EffectiveDate}}
+
+Coverage is subject to confirmation of the recorded effective date and plan terms.
+
+Regards,
+EOI Operations'),
+ ('UW_INTERNAL_SUMMARY',N'Internal underwriting case summary','INTERNAL_SUMMARY',
+  N'Underwriting review summary | {{CaseID}}',
+  N'Internal review only
+
+Case: {{CaseID}}
+Applicant: {{ApplicantName}}
+Product: {{Product}}
+Requested coverage: {{RequestedAmount}}
+Referral reason: {{Reason}}
+
+Case summary:
+{{CaseSummary}}
+
+Review application, MIB/IRIX findings and prior EOI history before recording a human medical decision. Handle this message through approved restricted channels.')
+) x(template_code,template_name,reason_code,subject_template,body_template)
+WHERE NOT EXISTS (SELECT 1 FROM dbo.EOI_Email_Templates t WHERE t.template_code=x.template_code);
+GO
+-- Create a draft in existing EOI_Notifications using a template.
+-- No sending occurs. Recipient must be verified by an authorized user.
+CREATE OR ALTER PROCEDURE dbo.usp_CreateUnderwritingEmailDraft
+ @ApplicationId BIGINT,
+ @TemplateCode VARCHAR(50),
+ @RecipientEmail NVARCHAR(320) = NULL,
+ @Reason NVARCHAR(1000) = NULL,
+ @CaseSummary NVARCHAR(MAX) = NULL,
+ @MissingItems NVARCHAR(1000) = NULL,
+ @EffectiveDate DATE = NULL
+AS
+BEGIN
+ SET NOCOUNT ON;
+ DECLARE @Subject NVARCHAR(500), @Body NVARCHAR(MAX), @Type NVARCHAR(60);
+ SELECT @Subject=subject_template,@Body=body_template,@Type=reason_code
+ FROM dbo.EOI_Email_Templates WHERE template_code=@TemplateCode AND is_active=1;
+ IF @Subject IS NULL THROW 51001, 'Email template not found or inactive.', 1;
+ DECLARE @CaseID NVARCHAR(1000),@Name NVARCHAR(2001),@Product NVARCHAR(1000),@Amount DECIMAL(18,2);
+ SELECT @CaseID=case_id,@Name=LTRIM(RTRIM(CONCAT(COALESCE(first_name,N''),N' ',COALESCE(last_name,N'')))),
+        @Product=product,@Amount=requested_amount
+ FROM dbo.EOI_Applications WHERE application_id=@ApplicationId;
+ IF @CaseID IS NULL THROW 51002, 'EOI application not found.', 1;
+ DECLARE @AmountText NVARCHAR(100)=CASE WHEN @Amount IS NULL THEN N'Pending verification' ELSE CONCAT(N'$',FORMAT(@Amount,'N2','en-US')) END;
+ DECLARE @Keys TABLE (token NVARCHAR(50), value NVARCHAR(MAX));
+ INSERT @Keys(token,value) VALUES
+ (N'{{CaseID}}',@CaseID),(N'{{ApplicantName}}',NULLIF(@Name,N'')),
+ (N'{{Product}}',@Product),(N'{{RequestedAmount}}',@AmountText),
+ (N'{{Reason}}',@Reason),(N'{{CaseSummary}}',@CaseSummary),
+ (N'{{MissingItems}}',@MissingItems),
+ (N'{{EffectiveDate}}',CONVERT(NVARCHAR(10),@EffectiveDate,23));
+ DECLARE @Token NVARCHAR(50),@Value NVARCHAR(MAX);
+ DECLARE token_cursor CURSOR LOCAL FAST_FORWARD FOR SELECT token,COALESCE(value,N'Pending verification') FROM @Keys;
+ OPEN token_cursor;
+ FETCH NEXT FROM token_cursor INTO @Token,@Value;
+ WHILE @@FETCH_STATUS=0
+ BEGIN
+   SET @Subject=REPLACE(@Subject,@Token,LEFT(@Value,500));
+   SET @Body=REPLACE(@Body,@Token,@Value);
+   FETCH NEXT FROM token_cursor INTO @Token,@Value;
+ END;
+ CLOSE token_cursor; DEALLOCATE token_cursor;
+ INSERT dbo.EOI_Notifications(application_id,recipient_email,subject,body,notification_type,status)
+ VALUES(@ApplicationId,@RecipientEmail,@Subject,@Body,@Type,'Draft');
+ SELECT notification_id,application_id,recipient_email,subject,body,notification_type,status
+ FROM dbo.EOI_Notifications WHERE notification_id=SCOPE_IDENTITY();
+END;
+GO
+-- Example (review @ApplicationId before running):
+-- EXEC dbo.usp_CreateUnderwritingEmailDraft
+--   @ApplicationId=1, @TemplateCode='UW_REFERRAL',
+--   @RecipientEmail=NULL, @Reason=N'Above analyst approval authority',
+--   @CaseSummary=N'Application and MIB findings pending full review';
+
+
+CREATE TABLE dbo.EOI_Applications
+(
+    application_id BIGINT IDENTITY(1,1),
+
+    case_id NVARCHAR(1000) NOT NULL,
+    document_title NVARCHAR(1000) NULL,
+
+    group_id NVARCHAR(1000) NULL,
+    planholder NVARCHAR(1000) NULL,
+    division_id NVARCHAR(1000) NULL,
+    class_id NVARCHAR(1000) NULL,
+    situs_state NVARCHAR(1000) NULL,
+    form_version NVARCHAR(1000) NULL,
+
+    first_name NVARCHAR(1000) NULL,
+    last_name NVARCHAR(1000) NULL,
+    member_id NVARCHAR(1000) NULL,
+    applicant_type NVARCHAR(1000) NULL,
+    date_of_birth DATE NULL,
+    age INT NULL,
+    gender NVARCHAR(1000) NULL,
+    ssn_masked NVARCHAR(1000) NULL,
+    date_of_hire DATE NULL,
+    height_inches DECIMAL(10,2) NULL,
+    weight_lb DECIMAL(10,2) NULL,
+
+    product NVARCHAR(1000) NULL,
+    current_amount DECIMAL(18,2) NULL,
+    requested_amount DECIMAL(18,2) NULL,
+    received_date DATE NULL,
+    reason_eoi_required NVARCHAR(1000) NULL,
+    channel NVARCHAR(1000) NULL,
+
+    q1_answer NVARCHAR(1000) NULL,
+    q2_answer NVARCHAR(1000) NULL,
+    q3_answer NVARCHAR(1000) NULL,
+    q4_answer NVARCHAR(1000) NULL,
+    q5a_answer NVARCHAR(1000) NULL,
+    q5b_answer NVARCHAR(1000) NULL,
+    health_details NVARCHAR(MAX) NULL,
+
+    signed_by_applicant NVARCHAR(1000) NULL,
+    signature_date DATE NULL,
+    submission_channel NVARCHAR(1000) NULL,
+    declaration_form_version NVARCHAR(1000) NULL,
+    signature_area_note NVARCHAR(MAX) NULL,
+
+    extracted_content NVARCHAR(MAX) NULL
+);

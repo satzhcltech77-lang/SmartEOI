@@ -1,0 +1,150 @@
+import { useEffect, useState } from 'react';
+
+const pages = ['Dashboard', 'EOI Cases', 'Case Details', 'Underwriting', 'Audit Trail', 'Rule Configuration'];
+
+async function api(path) {
+  const response = await fetch(path);
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    throw new Error(payload?.error || `Request failed (${response.status})`);
+  }
+  return payload;
+}
+
+function money(value) {
+  return value == null ? 'Not available' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
+}
+
+function Field({ label, value }) {
+  return <div className="field"><b>{label}</b>{value == null || value === '' ? 'Not available' : String(value)}</div>;
+}
+
+export default function App() {
+  const [page, setPage] = useState('Dashboard');
+  const [error, setError] = useState('');
+  const [summary, setSummary] = useState(null);
+  const [workflow, setWorkflow] = useState([]);
+  const [queue, setQueue] = useState([]);
+  const [applications, setApplications] = useState([]);
+  const [selectedId, setSelectedId] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [rules, setRules] = useState([]);
+  const [ruleResults, setRuleResults] = useState([]);
+  const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    Promise.all([api('/api/dashboard/summary'), api('/api/dashboard/workflow'), api('/api/dashboard/priority-queue')])
+      .then(([s, w, q]) => { setSummary(s); setWorkflow(w); setQueue(q); })
+      .catch(e => setError(e.message));
+  }, []);
+
+  useEffect(() => {
+    api(`/api/applications?page=1&pageSize=100&search=${encodeURIComponent(search)}`)
+      .then(data => setApplications(data.items))
+      .catch(e => setError(e.message));
+  }, [search]);
+
+  useEffect(() => {
+    if (page !== 'Rule Configuration') return;
+    api('/api/rules').then(setRules).catch(e => setError(e.message));
+  }, [page]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    Promise.all([api(`/api/applications/${selectedId}`), api(`/api/rules/results/${selectedId}`)])
+      .then(([application, results]) => { setSelected(application); setRuleResults(results); })
+      .catch(e => setError(e.message));
+  }, [selectedId]);
+
+  function openApplication(application) {
+    setSelectedId(application.application_id);
+    setPage('Case Details');
+  }
+
+  return (
+    <div>
+      <header className="top"><strong>☰ SmartEOI</strong><span className="grow" /><span>Azure SQL</span></header>
+      <div className="layout">
+        <nav>{pages.map(name => <button key={name} className={name === page ? 'active' : ''} onClick={() => setPage(name)}>{name}</button>)}</nav>
+        <main>
+          {error && <div className="error" role="alert">{error}</div>}
+          {page === 'Dashboard' && (
+            <>
+              <h1>Dashboard</h1><div className="sub">End-to-end EOI journey</div>
+              <div className="metrics">
+                <div className="card"><div className="metric">{summary?.totalApplications ?? '—'}</div><div className="small">Total applications</div></div>
+                <div className="card"><div className="metric">{summary?.pendingApplications ?? '—'}</div><div className="small">Pending applications</div></div>
+                <div className="card"><div className="metric">{summary?.underwritingReferrals ?? '—'}</div><div className="small">Underwriting referrals</div></div>
+                <div className="card"><div className="metric">{summary?.awaitingDecisions ?? '—'}</div><div className="small">Awaiting decisions</div></div>
+              </div>
+              <div className="journey-flow">
+                {[
+                  ['1','EOI Request'],['2','Receipt & Intake'],['3','EOI Analyst Review (E&B)'],
+                  ['4','Auto-approval'],['5','Medical Underwriting Review'],['6','Code Decision & Notify']
+                ].map(([number,name]) => {
+                  const rows = workflow.filter(row => row.stage_number === Number(number));
+                  const count = rows.reduce((sum,row) => sum + Number(row.application_count), 0);
+                  return <button className="card journey-count-card" key={number} onClick={() => setPage('EOI Cases')}>
+                    <div className="journey-num">{number}</div><div className="journey-text"><strong>{name}</strong></div>
+                    <div className="stage-count"><strong>{count}</strong><small>applications</small></div>
+                  </button>;
+                })}
+              </div>
+              <div className="card"><h2>Priority Work Queue</h2><div className="scroll"><table><thead><tr><th>Case ID</th><th>Applicant</th><th>Product</th><th>Requested</th><th>Status</th><th>Action</th></tr></thead>
+                <tbody>{queue.map(row => <tr key={row.application_id}><td>{row.case_id}</td><td>{row.first_name} {row.last_name}</td><td>{row.product}</td><td>{money(row.requested_amount)}</td><td>{row.workflow_status}</td><td><button className="btn primary" onClick={() => openApplication(row)}>Open</button></td></tr>)}</tbody>
+              </table></div></div>
+            </>
+          )}
+          {page === 'EOI Cases' && (
+            <>
+              <h1>EOI Cases</h1><div className="sub">Search and select an application</div>
+              <div className="card"><div className="toolbar"><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search cases" /></div><div className="scroll"><table><thead><tr><th>Case</th><th>Applicant</th><th>Member</th><th>Group</th><th>Coverage</th><th>Action</th></tr></thead>
+                <tbody>{applications.map(row => <tr key={row.application_id}><td>{row.case_id}</td><td>{row.first_name} {row.last_name}</td><td>{row.member_id}</td><td>{row.group_id}</td><td>{money(row.requested_amount)}</td><td><button className="btn primary" onClick={() => openApplication(row)}>View</button></td></tr>)}</tbody>
+              </table></div></div>
+            </>
+          )}
+          {page === 'Case Details' && (
+            <>
+              <h1>Case Details</h1><div className="sub">Application and validation details</div>
+              {!selected && <div className="card">Select an application from EOI Cases or the dashboard queue.</div>}
+              {selected && <>
+                <div className="card"><h2>{selected.case_id} · {selected.first_name} {selected.last_name}</h2><div className="fields">
+                  {['first_name','last_name','member_id','applicant_type','date_of_birth','age','gender','ssn_masked','date_of_hire','height_inches','weight_lb','product','current_amount','requested_amount','received_date','reason_eoi_required','channel','q1_answer','q2_answer','q3_answer','q4_answer','q5a_answer','q5b_answer','health_details','signed_by_applicant','signature_date','submission_channel','extracted_content'].map(key =>
+                    <Field key={key} label={key.replaceAll('_',' ')} value={key.includes('amount') ? money(selected[key]) : selected[key]} />
+                  )}
+                </div></div>
+                <div className="card"><h2>Rule validation</h2><div className="scroll"><table><thead><tr><th>Rule</th><th>Parameter</th><th>Result</th><th>Explanation</th></tr></thead><tbody>
+                  {ruleResults.map(row => <tr key={row.result_id}><td>{row.rule_id}</td><td>{row.checked_parameter}</td><td><span className={`badge ${row.result === 'Pass' ? 'pass' : row.result === 'Fail' ? 'fail' : 'pending'}`}>{row.result}</span></td><td>{row.explanation}</td></tr>)}
+                </tbody></table></div></div>
+              </>}
+            </>
+          )}
+          {page === 'Underwriting' && <Underwriting applications={applications} openApplication={openApplication} />}
+          {page === 'Audit Trail' && <><h1>Audit Trail</h1><div className="card">Audit records are available through the database-backed audit API.</div></>}
+          {page === 'Rule Configuration' && (
+            <>
+              <h1>Rule Configuration</h1><div className="sub">Admin configuration view</div>
+              <div className="card"><div className="scroll"><table><thead><tr><th>ID</th><th>Name</th><th>Priority</th><th>Enabled</th><th>Parameter</th><th>Value</th></tr></thead><tbody>
+                {rules.map(row => <tr key={`${row.rule_id}-${row.parameter_id || 'none'}`}><td>{row.rule_id}</td><td>{row.rule_name}</td><td>{row.priority_order}</td><td>{row.is_enabled ? 'Yes' : 'No'}</td><td>{row.parameter_name || '—'}</td><td>{row.parameter_value || '—'}</td></tr>)}
+              </tbody></table></div></div>
+            </>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function Underwriting({ applications, openApplication }) {
+  return <>
+    <h1>Underwriting</h1><div className="sub">Human medical decisions require authorized review</div>
+    <div className="card"><table><thead><tr><th>Case</th><th>Applicant</th><th>Requested</th><th>Action</th></tr></thead><tbody>
+      {applications.map(row => <tr key={row.application_id}><td>{row.case_id}</td><td>{row.first_name} {row.last_name}</td><td>{money(row.requested_amount)}</td><td><button className="btn primary" onClick={() => openApplication(row)}>Review</button></td></tr>)}
+    </tbody></table></div>
+  </>;
+}
