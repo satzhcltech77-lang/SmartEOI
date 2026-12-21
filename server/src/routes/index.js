@@ -51,7 +51,7 @@ router.get('/dashboard/summary', async (req, res, next) => {
       SELECT
         (SELECT COUNT(*) FROM dbo.EOI_Applications) AS totalApplications,
         (SELECT COUNT(*) FROM dbo.EOI_Workflow WHERE status=N'Pending') AS pendingApplications,
-        (SELECT COUNT(*) FROM dbo.EOI_Underwriting_Reviews WHERE review_status=N'Pending') AS underwritingReferrals,
+        (SELECT COUNT(*) FROM dbo.EOI_Underwriting_AI) AS underwritingReferrals,
         (SELECT COUNT(*) FROM dbo.EOI_Decisions WHERE is_final=0) AS awaitingDecisions
     `);
     res.json(result.recordset[0]);
