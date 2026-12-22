@@ -653,15 +653,23 @@ function Underwriting({ setError }) {
       {!workflowLoading && !workflowError && !workflowRecords.length &&
         <div className="empty">No workflow records are available for this application.</div>}
       {!workflowLoading && !workflowError && workflowRecords.length > 0 &&
-        <div className="table-responsive"><table className="table table-striped table-hover">
-          <thead><tr><th>Stage Name</th><th>Status</th><th>Assigned To</th><th>Updated At</th></tr></thead>
-          <tbody>{workflowRecords.map(row => <tr key={row.workflow_id} className={row.is_latest ? 'latest-workflow-row' : ''}>
-            <td>{row.stage_name}</td>
-            <td><WorkflowStatus status={row.status} /></td>
-            <td>{row.assigned_to || '—'}</td>
-            <td>{formatDate(row.updated_at)}</td>
-          </tr>)}</tbody>
-        </table></div>}
+        <div className="underwriting-stepper" aria-label="Application workflow stages">
+          {workflowRecords.map(row => {
+            const status = String(row.status || '').toLowerCase();
+            const completed = status === 'completed';
+            const latest = Boolean(row.is_latest);
+            return <div className={`underwriting-step ${completed ? 'completed' : status.replaceAll(' ', '-')} ${latest ? 'latest' : ''}`} key={row.workflow_id}>
+              <div className="underwriting-step-marker">
+                {completed ? <i className="bi bi-check-lg" /> : row.stage_number}
+              </div>
+              <div className="underwriting-step-content">
+                <strong>{row.stage_number}. {workflowStageLabel(row.stage_number, row.stage_name)}</strong>
+                <WorkflowStatus status={row.status} />
+                <small>{row.completed_at ? formatDate(row.completed_at) : row.started_at ? formatDate(row.started_at) : '—'}</small>
+              </div>
+            </div>;
+          })}
+        </div>}
     </div>
     <div className="underwriting-layout">
       <div className="card referral-summary">

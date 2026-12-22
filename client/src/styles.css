@@ -581,6 +581,82 @@ th {
   padding: 8px 0;
 }
 
+.underwriting-stepper {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(120px, 1fr));
+  gap: 0;
+  overflow-x: auto;
+  padding: 14px 8px 8px;
+}
+
+.underwriting-step {
+  position: relative;
+  min-width: 130px;
+  padding: 0 8px 10px;
+  text-align: center;
+}
+
+.underwriting-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 20px;
+  left: calc(50% + 22px);
+  width: calc(100% - 44px);
+  height: 3px;
+  background: #cbd5e1;
+}
+
+.underwriting-step.completed:not(:last-child)::after {
+  background: #198754;
+}
+
+.underwriting-step.in-progress:not(:last-child)::after {
+  background: #0d6efd;
+}
+
+.underwriting-step-marker {
+  position: relative;
+  z-index: 1;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 9px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #94a3b8;
+  color: #fff;
+  font-weight: 700;
+}
+
+.underwriting-step.completed .underwriting-step-marker {
+  background: #198754;
+}
+
+.underwriting-step.in-progress .underwriting-step-marker {
+  background: #0d6efd;
+}
+
+.underwriting-step.latest {
+  border-radius: 8px;
+  background: #eef6ff;
+}
+
+.underwriting-step-content {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.underwriting-step-content strong {
+  min-height: 38px;
+  color: var(--navy);
+  font-size: 13px;
+}
+
+.underwriting-step-content small {
+  color: var(--muted);
+}
+
 .workflow-stage {
   min-width: 120px;
   text-align: center;
