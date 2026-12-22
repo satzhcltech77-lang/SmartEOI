@@ -188,13 +188,6 @@ function Underwriting({ setError }) {
     setStatus('');
   }
 
-  function copyEmail() {
-    const email = `${draft.emailSubject || ''}\n\n${draft.emailBody || ''}`;
-    navigator.clipboard?.writeText(email)
-      .then(() => setStatus('Email copied.'))
-      .catch(() => setError('Unable to copy the email.'));
-  }
-
   async function saveRecord(event) {
     event.preventDefault();
     if (!selected) return;
@@ -209,7 +202,7 @@ function Underwriting({ setError }) {
       setItems(records => records.map(row =>
         String(row.application_id) === String(selected.application_id) ? { ...row, ...saved } : row
       ));
-      setStatus('Underwriting details saved.');
+      setStatus('Reviewed and notified.');
     } catch (error) {
       setError(error.message);
     } finally {
@@ -262,7 +255,6 @@ function Underwriting({ setError }) {
           <label>Email body<textarea value={draft.emailBody || ''} onChange={event => updateDraft('emailBody', event.target.value)} /></label>
           <label>Recommendation<textarea value={draft.recommendation || ''} maxLength="500" onChange={event => updateDraft('recommendation', event.target.value)} /></label>
           <div className="form-actions">
-            <button type="button" className="btn" onClick={copyEmail}>Copy email</button>
             <button className="btn primary" disabled={saving}>{saving ? 'Verifying...' : 'Verify and Notify'}</button>
           </div>
           {status && <div className="status" role="status">{status}</div>}
