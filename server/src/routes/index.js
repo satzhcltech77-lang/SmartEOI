@@ -94,6 +94,42 @@ router.get('/dashboard/workflow', async (req, res, next) => {
   }
 });
 
+router.get('/dashboard/latest-workflow', async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    const result = await pool.request().query(`
+      WITH RankedWorkflow AS (
+        SELECT
+          application_id,
+          stage_name,
+          status,
+          assigned_to,
+          updated_at,
+          ROW_NUMBER() OVER (
+            PARTITION BY application_id
+            ORDER BY stage_number DESC, updated_at DESC, workflow_id DESC
+          ) AS row_number
+        FROM dbo.EOI_Workflow
+      )
+      SELECT
+        a.application_id,
+        a.received_date AS modified_date,
+        w.stage_name,
+        w.status,
+        w.assigned_to,
+        w.updated_at AS workflow_updated_at
+      FROM dbo.EOI_Applications a
+      LEFT JOIN RankedWorkflow w
+        ON w.application_id = a.application_id
+       AND w.row_number = 1
+      ORDER BY a.received_date DESC, a.application_id DESC
+    `);
+    res.json(result.recordset);
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/dashboard/priority-queue', async (req, res, next) => {
   try {
     const pool = await getPool();
@@ -182,6 +218,52 @@ router.get('/underwriting', async (req, res, next) => {
       ) u
       ORDER BY a.application_id DESC
     `);
+    res.json(result.recordset);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/underwriting/:applicationId/workflow', async (req, res, next) => {
+  try {
+    const applicationId = Number(req.params.applicationId);
+    if (!Number.isSafeInteger(applicationId) || applicationId < 1) {
+      const error = new Error('Invalid application id');
+      error.status = 400;
+      throw error;
+    }
+
+    const pool = await getPool();
+    const result = await pool.request()
+      .input('ApplicationId', sql.BigInt, applicationId)
+      .query(`
+        WITH RankedWorkflow AS (
+          SELECT
+            workflow_id,
+            application_id,
+            stage_number,
+            stage_name,
+            status,
+            assigned_to,
+            updated_at,
+            ROW_NUMBER() OVER (
+              ORDER BY stage_number DESC, updated_at DESC, workflow_id DESC
+            ) AS latest_rank
+          FROM dbo.EOI_Workflow
+          WHERE application_id = @ApplicationId
+        )
+        SELECT
+          workflow_id,
+          application_id,
+          stage_number,
+          stage_name,
+          status,
+          assigned_to,
+          updated_at,
+          CASE WHEN latest_rank = 1 THEN 1 ELSE 0 END AS is_latest
+        FROM RankedWorkflow
+        ORDER BY stage_number ASC, updated_at ASC, workflow_id ASC
+      `);
     res.json(result.recordset);
   } catch (error) {
     next(error);

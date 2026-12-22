@@ -20,6 +20,17 @@ function money(value) {
   return value == null ? 'Not available' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
 }
 
+function formatDate(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString();
+}
+
+function WorkflowStatus({ status }) {
+  const normalized = String(status || '').toLowerCase().replaceAll(' ', '-');
+  return <span className={`workflow-badge ${normalized}`}>{status || 'Not available'}</span>;
+}
+
 function Field({ label, value }) {
   return <div className="field"><b>{label}</b>{value == null || value === '' ? 'Not available' : String(value)}</div>;
 }
@@ -30,6 +41,9 @@ export default function App() {
   const [summary, setSummary] = useState(null);
   const [workflow, setWorkflow] = useState([]);
   const [queue, setQueue] = useState([]);
+  const [latestWorkflow, setLatestWorkflow] = useState([]);
+  const [latestWorkflowLoading, setLatestWorkflowLoading] = useState(true);
+  const [latestWorkflowError, setLatestWorkflowError] = useState('');
   const [applications, setApplications] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [selected, setSelected] = useState(null);
@@ -41,6 +55,13 @@ export default function App() {
     Promise.all([api('/api/dashboard/summary'), api('/api/dashboard/workflow'), api('/api/dashboard/priority-queue')])
       .then(([s, w, q]) => { setSummary(s); setWorkflow(w); setQueue(q); })
       .catch(e => setError(e.message));
+  }, []);
+
+  useEffect(() => {
+    api('/api/dashboard/latest-workflow')
+      .then(setLatestWorkflow)
+      .catch(error => setLatestWorkflowError(error.message))
+      .finally(() => setLatestWorkflowLoading(false));
   }, []);
 
   useEffect(() => {
@@ -95,6 +116,24 @@ export default function App() {
                   </button>;
                 })}
               </div>
+              <div className="card">
+                <h2>Latest Workflow Status</h2>
+                {latestWorkflowLoading && <div className="loading" role="status">Loading workflow status...</div>}
+                {!latestWorkflowLoading && latestWorkflowError && <div className="error" role="alert">{latestWorkflowError}</div>}
+                {!latestWorkflowLoading && !latestWorkflowError && !latestWorkflow.length &&
+                  <div className="empty">No application workflow records are available.</div>}
+                {!latestWorkflowLoading && !latestWorkflowError && latestWorkflow.length > 0 &&
+                  <div className="table-responsive"><table className="table table-striped table-hover">
+                    <thead><tr><th>Application ID</th><th>Stage Name</th><th>Status</th><th>Assigned To</th><th>Modified Date</th></tr></thead>
+                    <tbody>{latestWorkflow.map(row => <tr key={row.application_id}>
+                      <td>{row.application_id}</td>
+                      <td>{row.stage_name || 'No workflow stage'}</td>
+                      <td><WorkflowStatus status={row.status} /></td>
+                      <td>{row.assigned_to || '—'}</td>
+                      <td>{formatDate(row.modified_date)}</td>
+                    </tr>)}</tbody>
+                  </table></div>}
+              </div>
               <div className="card"><h2>Priority Work Queue</h2><div className="scroll"><table><thead><tr><th>Case ID</th><th>Applicant</th><th>Product</th><th>Requested</th><th>Status</th><th>Action</th></tr></thead>
                 <tbody>{queue.map(row => <tr key={row.application_id}><td>{row.case_id}</td><td>{row.first_name} {row.last_name}</td><td>{row.product}</td><td>{money(row.requested_amount)}</td><td>{row.workflow_status}</td><td><button className="btn primary" onClick={() => openApplication(row)}>Open</button></td></tr>)}</tbody>
               </table></div></div>
@@ -148,6 +187,9 @@ function Underwriting({ setError }) {
   const [draft, setDraft] = useState({});
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
+  const [workflowRecords, setWorkflowRecords] = useState([]);
+  const [workflowLoading, setWorkflowLoading] = useState(false);
+  const [workflowError, setWorkflowError] = useState('');
 
   useEffect(() => {
     Promise.all([api('/api/underwriting'), api('/api/underwriting/users')])
@@ -162,6 +204,31 @@ function Underwriting({ setError }) {
 
   const selected = items.find(row => String(row.application_id) === selectedId);
   const underwriter = users.find(user => String(user.user_id) === underwriterId);
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedId) {
+      setWorkflowRecords([]);
+      setWorkflowLoading(false);
+      setWorkflowError('');
+      return () => {};
+    }
+
+    setWorkflowLoading(true);
+    setWorkflowError('');
+    api(`/api/underwriting/${selectedId}/workflow`)
+      .then(records => {
+        if (active) setWorkflowRecords(records);
+      })
+      .catch(error => {
+        if (active) setWorkflowError(error.message);
+      })
+      .finally(() => {
+        if (active) setWorkflowLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [selectedId]);
 
   useEffect(() => {
     if (!selected) return;
@@ -223,6 +290,23 @@ function Underwriting({ setError }) {
           {row.case_id} · {row.first_name} {row.last_name}
         </option>)}
       </select>
+    </div>
+    <div className="card workflow-details">
+      <h2>Workflow Details</h2>
+      {workflowLoading && <div className="loading" role="status">Loading workflow details...</div>}
+      {!workflowLoading && workflowError && <div className="error" role="alert">{workflowError}</div>}
+      {!workflowLoading && !workflowError && !workflowRecords.length &&
+        <div className="empty">No workflow records are available for this application.</div>}
+      {!workflowLoading && !workflowError && workflowRecords.length > 0 &&
+        <div className="table-responsive"><table className="table table-striped table-hover">
+          <thead><tr><th>Stage Name</th><th>Status</th><th>Assigned To</th><th>Updated At</th></tr></thead>
+          <tbody>{workflowRecords.map(row => <tr key={row.workflow_id} className={row.is_latest ? 'latest-workflow-row' : ''}>
+            <td>{row.stage_name}</td>
+            <td><WorkflowStatus status={row.status} /></td>
+            <td>{row.assigned_to || '—'}</td>
+            <td>{formatDate(row.updated_at)}</td>
+          </tr>)}</tbody>
+        </table></div>}
     </div>
     <div className="underwriting-layout">
       <div className="card referral-summary">
