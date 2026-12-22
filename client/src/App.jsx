@@ -16,6 +16,12 @@ async function api(path, options) {
   return payload;
 }
 
+function formatDateTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
+}
+
 function money(value) {
   return value == null ? 'Not available' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
 }
@@ -26,13 +32,15 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString();
 }
 
+function answerLabel(value) {
+  if (!value) return 'Not available';
+  const match = String(value).match(/\[(X)\]\s*(Yes|No)/i);
+  return match ? match[2] : String(value);
+}
+
 function WorkflowStatus({ status }) {
   const normalized = String(status || '').toLowerCase().replaceAll(' ', '-');
   return <span className={`workflow-badge ${normalized}`}>{status || 'Not available'}</span>;
-}
-
-function Field({ label, value }) {
-  return <div className="field"><b>{label}</b>{value == null || value === '' ? 'Not available' : String(value)}</div>;
 }
 
 export default function App() {
@@ -47,6 +55,9 @@ export default function App() {
   const [applications, setApplications] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [caseWorkflow, setCaseWorkflow] = useState([]);
+  const [caseLoading, setCaseLoading] = useState(false);
+  const [caseError, setCaseError] = useState('');
   const [rules, setRules] = useState([]);
   const [ruleResults, setRuleResults] = useState([]);
   const [search, setSearch] = useState('');
@@ -77,14 +88,45 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedId) return;
-    Promise.all([api(`/api/applications/${selectedId}`), api(`/api/rules/results/${selectedId}`)])
-      .then(([application, results]) => { setSelected(application); setRuleResults(results); })
-      .catch(e => setError(e.message));
+    setCaseLoading(true);
+    setCaseError('');
+    Promise.all([
+      api(`/api/applications/${selectedId}`),
+      api(`/api/rules/results/${selectedId}`),
+      api(`/api/applications/${selectedId}/workflow`)
+    ])
+      .then(([application, results, workflowRecords]) => {
+        setSelected(application);
+        setRuleResults(results);
+        setCaseWorkflow(workflowRecords);
+      })
+      .catch(e => setCaseError(e.message))
+      .finally(() => setCaseLoading(false));
   }, [selectedId]);
 
   function openApplication(application) {
     setSelectedId(application.application_id);
     setPage('Case Details');
+  }
+
+  function exportCase() {
+    if (!selected) return;
+    const rows = [
+      ['Application ID', selected.application_id],
+      ['Case ID', selected.case_id],
+      ['Member ID', selected.member_id],
+      ['Applicant', `${selected.first_name || ''} ${selected.last_name || ''}`.trim()],
+      ['Product', selected.product],
+      ['Current Coverage', selected.current_amount],
+      ['Requested Coverage', selected.requested_amount],
+      ['Received Date', selected.received_date]
+    ];
+    const csv = rows.map(row => row.map(value => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\n');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    link.download = `${selected.case_id || 'case-details'}.csv`;
+    link.click();
+    URL.revokeObjectURL(link.href);
   }
 
   return (
@@ -149,17 +191,94 @@ export default function App() {
           )}
           {page === 'Case Details' && (
             <>
-              <h1>Case Details</h1><div className="sub">Application and validation details</div>
-              {!selected && <div className="card">Select an application from EOI Cases or the dashboard queue.</div>}
-              {selected && <>
-                <div className="card"><h2>{selected.case_id} · {selected.first_name} {selected.last_name}</h2><div className="fields">
-                  {['first_name','last_name','member_id','applicant_type','date_of_birth','age','gender','ssn_masked','date_of_hire','height_inches','weight_lb','product','current_amount','requested_amount','received_date','reason_eoi_required','channel','q1_answer','q2_answer','q3_answer','q4_answer','q5a_answer','q5b_answer','health_details','signed_by_applicant','signature_date','submission_channel','extracted_content'].map(key =>
-                    <Field key={key} label={key.replaceAll('_',' ')} value={key.includes('amount') ? money(selected[key]) : selected[key]} />
-                  )}
-                </div></div>
-                <div className="card"><h2>Rule validation</h2><div className="scroll"><table><thead><tr><th>Rule</th><th>Parameter</th><th>Result</th><th>Explanation</th></tr></thead><tbody>
-                  {ruleResults.map(row => <tr key={row.result_id}><td>{row.rule_id}</td><td>{row.checked_parameter}</td><td><span className={`badge ${row.result === 'Pass' ? 'pass' : row.result === 'Fail' ? 'fail' : 'pending'}`}>{row.result}</span></td><td>{row.explanation}</td></tr>)}
-                </tbody></table></div></div>
+              <div className="breadcrumb">Dashboard <span>›</span> EOI Cases <span>›</span> Case Details</div>
+              <div className="case-detail-heading">
+                <div>
+                  <h1>EOI Case Details</h1>
+                  {selected && <div className="case-detail-meta">Case ID: <b>{selected.case_id}</b> | Member ID: <b>{selected.member_id || '—'}</b> | Applicant: <b>{selected.first_name} {selected.last_name}</b></div>}
+                </div>
+                {selected && <div className="case-detail-actions">
+                  <button className="btn" onClick={() => window.print()}>Print</button>
+                  <button className="btn primary" onClick={exportCase}>Export</button>
+                </div>}
+              </div>
+              {caseLoading && <div className="card loading" role="status">Loading case details...</div>}
+              {!caseLoading && caseError && <div className="error" role="alert">{caseError}</div>}
+              {!caseLoading && !caseError && !selected && <div className="card">Select an application from EOI Cases or the dashboard queue.</div>}
+              {!caseLoading && !caseError && selected && <>
+                <div className="card workflow-details">
+                  <h2>EOI Workflow</h2>
+                  {!caseWorkflow.length && <div className="empty">No workflow records are available for this application.</div>}
+                  {caseWorkflow.length > 0 && <div className="workflow-stage-list">
+                    {caseWorkflow.map(row => <div className={`workflow-stage ${row.is_latest ? 'latest' : ''}`} key={row.workflow_id}>
+                      <div className={`workflow-stage-number ${row.status?.toLowerCase().replaceAll(' ', '-')}`}>{row.is_latest ? row.stage_number : row.status?.toLowerCase() === 'completed' ? '✓' : row.stage_number}</div>
+                      <div><strong>{row.stage_number}. {row.stage_name}</strong><div><WorkflowStatus status={row.status} /></div><small>{row.completed_at ? formatDate(row.completed_at) : row.started_at ? formatDate(row.started_at) : '—'}</small></div>
+                    </div>)}
+                  </div>}
+                </div>
+
+                <div className="case-detail-grid">
+                  <div className="card key-information">
+                    <h2>Key Information</h2>
+                    <div className="key-info-grid">
+                      <div><b>Application ID</b>{selected.application_id}</div>
+                      <div><b>Case ID</b>{selected.case_id}</div>
+                      <div><b>Product</b>{selected.product || '—'}</div>
+                      <div><b>Current Coverage</b>{money(selected.current_amount)}</div>
+                      <div><b>Requested Coverage</b>{money(selected.requested_amount)}</div>
+                      <div><b>Received Date</b>{formatDate(selected.received_date)}</div>
+                      <div><b>Assigned Analyst</b>{caseWorkflow.find(row => row.is_latest)?.assigned_user || '—'}</div>
+                      <div><b>Status</b><WorkflowStatus status={caseWorkflow.find(row => row.is_latest)?.status} /></div>
+                    </div>
+                  </div>
+
+                  <div className="card rule-summary">
+                    <div className="card-heading-row"><h2>Rule Validation Summary</h2><button className="btn link" onClick={() => setPage('Rule Configuration')}>View All Rules →</button></div>
+                    <div className="rule-count-grid">
+                      {[
+                        ['Passed', ruleResults.filter(row => row.result === 'Pass').length, 'pass'],
+                        ['Failed', ruleResults.filter(row => row.result === 'Fail').length, 'fail'],
+                        ['Pending', ruleResults.filter(row => row.result === 'Pending').length, 'pending'],
+                        ['N/A', ruleResults.filter(row => row.result === 'N/A').length, 'na']
+                      ].map(([label,count,className]) => <div className={`rule-count ${className}`} key={label}><strong>{count}</strong><span>{label}</span></div>)}
+                    </div>
+                  </div>
+
+                  <div className="card health-information">
+                    <h2>Health Information</h2>
+                    <div className="health-grid">
+                      {[
+                        ['Q1', selected.q1_answer], ['Q2', selected.q2_answer], ['Q3', selected.q3_answer],
+                        ['Q4', selected.q4_answer], ['Q5a', selected.q5a_answer], ['Q5b', selected.q5b_answer]
+                      ].map(([label,value]) => <div key={label}><b>{label}:</b> {answerLabel(value)}</div>)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="case-detail-grid lower">
+                  <div className="card recent-activity">
+                    <h2>Recent Activity</h2>
+                    <div className="table-responsive"><table className="table table-striped table-hover">
+                      <thead><tr><th>Date & Time</th><th>Event</th><th>By</th><th>Details</th></tr></thead>
+                      <tbody>{caseWorkflow.slice().reverse().slice(0,5).map(row => <tr key={row.workflow_id}>
+                        <td>{formatDateTime(row.updated_at)}</td><td>{row.stage_name}</td><td>{row.assigned_user || row.assigned_to || '—'}</td><td>{row.status}</td>
+                      </tr>)}</tbody>
+                    </table></div>
+                    {!caseWorkflow.length && <div className="empty">No recent workflow activity.</div>}
+                  </div>
+
+                  <div className="card workflow-timeline">
+                    <h2>Workflow Timeline</h2>
+                    <div className="timeline-list">
+                      {caseWorkflow.map(row => <div className="timeline-item" key={row.workflow_id}>
+                        <span className={`timeline-dot ${row.status?.toLowerCase().replaceAll(' ', '-')}`} />
+                        <div><strong>{row.stage_name}</strong><small>{formatDateTime(row.updated_at)}</small></div>
+                        <WorkflowStatus status={row.status} />
+                      </div>)}
+                    </div>
+                    {!caseWorkflow.length && <div className="empty">No workflow timeline available.</div>}
+                  </div>
+                </div>
               </>}
             </>
           )}

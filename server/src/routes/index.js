@@ -79,6 +79,60 @@ router.get('/applications/:id', async (req, res, next) => {
   }
 });
 
+router.get('/applications/:id/workflow', async (req, res, next) => {
+  try {
+    const applicationId = Number(req.params.id);
+    if (!Number.isSafeInteger(applicationId) || applicationId < 1) {
+      const error = new Error('Invalid application id');
+      error.status = 400;
+      throw error;
+    }
+
+    const pool = await getPool();
+    const result = await pool.request()
+      .input('ApplicationId', sql.BigInt, applicationId)
+      .query(`
+        WITH RankedWorkflow AS (
+          SELECT
+            w.workflow_id,
+            w.application_id,
+            w.stage_number,
+            w.stage_name,
+            w.status,
+            w.assigned_to,
+            w.started_at,
+            w.completed_at,
+            w.updated_at,
+            ROW_NUMBER() OVER (
+              PARTITION BY w.application_id
+              ORDER BY w.stage_number DESC, w.updated_at DESC, w.workflow_id DESC
+            ) AS latest_rank
+          FROM dbo.EOI_Workflow w
+          WHERE w.application_id = @ApplicationId
+        )
+        SELECT
+          rw.workflow_id,
+          rw.application_id,
+          rw.stage_number,
+          rw.stage_name,
+          rw.status,
+          rw.assigned_to,
+          u.display_name AS assigned_user,
+          rw.started_at,
+          rw.completed_at,
+          rw.updated_at,
+          CASE WHEN rw.latest_rank = 1 THEN 1 ELSE 0 END AS is_latest
+        FROM RankedWorkflow rw
+        LEFT JOIN dbo.App_Users u
+          ON TRY_CONVERT(BIGINT, rw.assigned_to) = u.user_id
+        ORDER BY rw.stage_number ASC, rw.updated_at ASC, rw.workflow_id ASC
+      `);
+    res.json(result.recordset);
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/dashboard/workflow', async (req, res, next) => {
   try {
     const pool = await getPool();
