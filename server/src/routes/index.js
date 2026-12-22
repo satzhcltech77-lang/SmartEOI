@@ -2,12 +2,67 @@ const express = require('express');
 const { sql, getPool } = require('../config/database');
 
 const router = express.Router();
+const workflowStages = {
+  1: 'EOI Request',
+  2: 'Receipt & Intake',
+  3: 'EOI Analyst Review (E&B)',
+  4: 'Auto-approval (where eligible)',
+  5: 'Medical Underwriting Review',
+  6: 'Code Decision & Notify'
+};
+const workflowStatuses = new Set(['Completed', 'In Progress', 'Pending', 'Rejected']);
+const decisionActions = new Set(['Approve', 'Close', 'Follow Up', 'Send to Underwriting']);
+
+function parseUserId(value) {
+  if (value == null || value === '') return null;
+  const userId = Number(value);
+  if (!Number.isSafeInteger(userId) || userId < 1) {
+    const error = new Error('Invalid assigned user');
+    error.status = 400;
+    throw error;
+  }
+  return userId;
+}
+
+async function insertDecision(transaction, applicationId, action, reason, reviewerId) {
+  if (!reason) return;
+  await new sql.Request(transaction)
+    .input('ApplicationId', sql.BigInt, applicationId)
+    .input('RecommendedAction', sql.NVarChar(40), action)
+    .input('DecisionReason', sql.NVarChar(sql.MAX), reason)
+    .input('ReviewerId', sql.NVarChar(200), reviewerId || null)
+    .query(`
+      INSERT INTO dbo.EOI_Decisions (
+        application_id, recommended_action, decision_reason,
+        is_final, reviewer_id, reviewed_at, created_at
+      )
+      VALUES (
+        @ApplicationId, @RecommendedAction, @DecisionReason,
+        0, @ReviewerId, SYSUTCDATETIME(), SYSUTCDATETIME()
+      )
+    `);
+}
 
 router.get('/health/database', async (req, res, next) => {
   try {
     const pool = await getPool();
     const result = await pool.request().query('SELECT 1 AS connected');
     res.json({ status: 'connected', result: result.recordset[0].connected });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/users', async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    const result = await pool.request().query(`
+      SELECT user_id, username, display_name, email, user_role
+      FROM dbo.App_Users
+      WHERE is_active = 1
+      ORDER BY display_name, username
+    `);
+    res.json(result.recordset);
   } catch (error) {
     next(error);
   }
@@ -128,6 +183,432 @@ router.get('/applications/:id/workflow', async (req, res, next) => {
         ORDER BY rw.stage_number ASC, rw.updated_at ASC, rw.workflow_id ASC
       `);
     res.json(result.recordset);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put('/applications/:id/workflow/:workflowId', async (req, res, next) => {
+  try {
+    const applicationId = Number(req.params.id);
+    const workflowId = Number(req.params.workflowId);
+    const status = String(req.body?.status || '').trim();
+    const assignedTo = req.body?.assignedTo == null ? null : String(req.body.assignedTo).trim();
+    const assignedToId = parseUserId(assignedTo);
+    const comment = req.body?.comment == null ? null : String(req.body.comment).trim();
+    const decisionAction = String(req.body?.decisionAction || 'Follow Up').trim();
+
+    if (!Number.isSafeInteger(applicationId) || applicationId < 1 ||
+        !Number.isSafeInteger(workflowId) || workflowId < 1) {
+      const error = new Error('Invalid application or workflow id');
+      error.status = 400;
+      throw error;
+    }
+    if (!workflowStatuses.has(status)) {
+      const error = new Error('Invalid workflow status');
+      error.status = 400;
+      throw error;
+    }
+    if (!decisionActions.has(decisionAction)) {
+      const error = new Error('Invalid decision action');
+      error.status = 400;
+      throw error;
+    }
+
+    const pool = await getPool();
+    const transaction = new sql.Transaction(pool);
+    await transaction.begin();
+    try {
+      const workflow = await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .input('WorkflowId', sql.BigInt, workflowId)
+        .query(`
+          SELECT workflow_id
+          FROM dbo.EOI_Workflow
+          WHERE application_id = @ApplicationId AND workflow_id = @WorkflowId
+        `);
+      if (!workflow.recordset.length) {
+        const error = new Error('Workflow record not found');
+        error.status = 404;
+        throw error;
+      }
+
+      if (assignedTo) {
+        const user = await new sql.Request(transaction)
+          .input('UserId', sql.BigInt, assignedToId)
+          .query('SELECT user_id FROM dbo.App_Users WHERE user_id = @UserId AND is_active = 1');
+        if (!user.recordset.length) {
+          const error = new Error('Assigned user not found');
+          error.status = 400;
+          throw error;
+        }
+      }
+
+      await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .input('WorkflowId', sql.BigInt, workflowId)
+        .input('Status', sql.NVarChar(50), status)
+        .input('AssignedTo', sql.NVarChar(200), assignedTo)
+        .query(`
+          UPDATE dbo.EOI_Workflow
+          SET status = @Status,
+              assigned_to = COALESCE(@AssignedTo, assigned_to),
+              started_at = CASE
+                WHEN @Status = N'In Progress' THEN COALESCE(started_at, SYSUTCDATETIME())
+                ELSE started_at
+              END,
+              completed_at = CASE
+                WHEN @Status IN (N'Completed', N'Rejected') THEN COALESCE(completed_at, SYSUTCDATETIME())
+                ELSE completed_at
+              END,
+              updated_at = SYSUTCDATETIME()
+          WHERE application_id = @ApplicationId AND workflow_id = @WorkflowId
+        `);
+
+      await insertDecision(transaction, applicationId, decisionAction, comment, assignedTo);
+      await transaction.commit();
+      res.json({ workflow_id: workflowId, status, assigned_to: assignedTo, comment_saved: Boolean(comment) });
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/applications/:id/workflow/advance', async (req, res, next) => {
+  try {
+    const applicationId = Number(req.params.id);
+    const assignedTo = req.body?.assignedTo == null ? null : String(req.body.assignedTo).trim();
+    const assignedToId = parseUserId(assignedTo);
+    const comment = req.body?.comment == null ? null : String(req.body.comment).trim();
+    if (!Number.isSafeInteger(applicationId) || applicationId < 1) {
+      const error = new Error('Invalid application id');
+      error.status = 400;
+      throw error;
+    }
+
+    const pool = await getPool();
+    const transaction = new sql.Transaction(pool);
+    await transaction.begin();
+    try {
+      const current = await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .query(`
+          SELECT TOP (1) workflow_id, stage_number
+          FROM dbo.EOI_Workflow
+          WHERE application_id = @ApplicationId
+          ORDER BY stage_number DESC, updated_at DESC, workflow_id DESC
+        `);
+      if (!current.recordset.length) {
+        const error = new Error('Workflow record not found');
+        error.status = 404;
+        throw error;
+      }
+
+      if (assignedToId) {
+        const user = await new sql.Request(transaction)
+          .input('UserId', sql.BigInt, assignedToId)
+          .query('SELECT user_id FROM dbo.App_Users WHERE user_id = @UserId AND is_active = 1');
+        if (!user.recordset.length) {
+          const error = new Error('Assigned user not found');
+          error.status = 400;
+          throw error;
+        }
+      }
+
+      const currentStage = current.recordset[0];
+      await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .input('WorkflowId', sql.BigInt, currentStage.workflow_id)
+        .input('AssignedTo', sql.NVarChar(200), assignedTo)
+        .query(`
+          UPDATE dbo.EOI_Workflow
+          SET status = N'Completed',
+              assigned_to = COALESCE(@AssignedTo, assigned_to),
+              completed_at = COALESCE(completed_at, SYSUTCDATETIME()),
+              updated_at = SYSUTCDATETIME()
+          WHERE application_id = @ApplicationId AND workflow_id = @WorkflowId
+        `);
+
+      let nextStage = null;
+      if (currentStage.stage_number < 6) {
+        const nextStageNumber = currentStage.stage_number + 1;
+        const next = await new sql.Request(transaction)
+          .input('ApplicationId', sql.BigInt, applicationId)
+          .input('StageNumber', sql.TinyInt, nextStageNumber)
+          .query(`
+            SELECT TOP (1) workflow_id
+            FROM dbo.EOI_Workflow
+            WHERE application_id = @ApplicationId AND stage_number = @StageNumber
+            ORDER BY workflow_id DESC
+          `);
+
+        if (next.recordset.length) {
+          await new sql.Request(transaction)
+            .input('ApplicationId', sql.BigInt, applicationId)
+            .input('WorkflowId', sql.BigInt, next.recordset[0].workflow_id)
+            .input('AssignedTo', sql.NVarChar(200), assignedTo)
+            .query(`
+              UPDATE dbo.EOI_Workflow
+              SET status = N'In Progress',
+                  assigned_to = COALESCE(@AssignedTo, assigned_to),
+                  started_at = COALESCE(started_at, SYSUTCDATETIME()),
+                  completed_at = NULL,
+                  updated_at = SYSUTCDATETIME()
+              WHERE application_id = @ApplicationId AND workflow_id = @WorkflowId
+            `);
+          nextStage = nextStageNumber;
+        } else {
+          const insert = await new sql.Request(transaction)
+            .input('ApplicationId', sql.BigInt, applicationId)
+            .input('StageNumber', sql.TinyInt, nextStageNumber)
+            .input('StageName', sql.NVarChar(100), workflowStages[nextStageNumber])
+            .input('AssignedTo', sql.NVarChar(200), assignedTo)
+            .query(`
+              INSERT INTO dbo.EOI_Workflow (
+                application_id, stage_number, stage_name, status,
+                assigned_to, started_at, updated_at
+              )
+              OUTPUT INSERTED.stage_number
+              VALUES (
+                @ApplicationId, @StageNumber, @StageName, N'In Progress',
+                @AssignedTo, SYSUTCDATETIME(), SYSUTCDATETIME()
+              )
+            `);
+          nextStage = insert.recordset[0].stage_number;
+        }
+      }
+
+      await insertDecision(transaction, applicationId, 'Follow Up', comment, assignedTo);
+      await transaction.commit();
+      res.json({
+        completed_stage: currentStage.stage_number,
+        active_stage: nextStage,
+        message: nextStage ? 'Workflow advanced successfully.' : 'Workflow completed.'
+      });
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/applications/:id/workflow/auto-evaluate', async (req, res, next) => {
+  try {
+    const applicationId = Number(req.params.id);
+    const assignedTo = req.body?.assignedTo == null ? null : String(req.body.assignedTo).trim();
+    const assignedToId = parseUserId(assignedTo);
+    const comment = req.body?.comment == null ? null : String(req.body.comment).trim();
+    if (!Number.isSafeInteger(applicationId) || applicationId < 1) {
+      const error = new Error('Invalid application id');
+      error.status = 400;
+      throw error;
+    }
+
+    const pool = await getPool();
+    const transaction = new sql.Transaction(pool);
+    await transaction.begin();
+    try {
+      const application = await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .query('SELECT application_id FROM dbo.EOI_Applications WHERE application_id = @ApplicationId');
+      if (!application.recordset.length) {
+        const error = new Error('Application not found');
+        error.status = 404;
+        throw error;
+      }
+
+      if (assignedToId) {
+        const user = await new sql.Request(transaction)
+          .input('UserId', sql.BigInt, assignedToId)
+          .query('SELECT user_id FROM dbo.App_Users WHERE user_id = @UserId AND is_active = 1');
+        if (!user.recordset.length) {
+          const error = new Error('Assigned user not found');
+          error.status = 400;
+          throw error;
+        }
+      }
+
+      const ruleCounts = await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .query(`
+          SELECT
+            SUM(CASE WHEN result = N'Fail' THEN 1 ELSE 0 END) AS fail_count,
+            SUM(CASE WHEN result = N'Pending' THEN 1 ELSE 0 END) AS pending_count,
+            COUNT(*) AS total_count
+          FROM dbo.EOI_Rule_Results
+          WHERE application_id = @ApplicationId
+        `);
+      const counts = ruleCounts.recordset[0];
+      const status = Number(counts.fail_count) > 0
+        ? 'Rejected'
+        : Number(counts.pending_count) > 0 || Number(counts.total_count) === 0
+          ? 'Pending'
+          : 'Completed';
+
+      const existing = await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .query(`
+          SELECT TOP (1) workflow_id
+          FROM dbo.EOI_Workflow
+          WHERE application_id = @ApplicationId AND stage_number = 4
+          ORDER BY workflow_id DESC
+        `);
+
+      if (existing.recordset.length) {
+        await new sql.Request(transaction)
+          .input('WorkflowId', sql.BigInt, existing.recordset[0].workflow_id)
+          .input('Status', sql.NVarChar(50), status)
+          .input('AssignedTo', sql.NVarChar(200), assignedTo)
+          .query(`
+            UPDATE dbo.EOI_Workflow
+            SET status = @Status,
+                assigned_to = COALESCE(@AssignedTo, assigned_to),
+                started_at = COALESCE(started_at, SYSUTCDATETIME()),
+                completed_at = CASE WHEN @Status IN (N'Completed', N'Rejected')
+                  THEN COALESCE(completed_at, SYSUTCDATETIME()) ELSE NULL END,
+                updated_at = SYSUTCDATETIME()
+            WHERE workflow_id = @WorkflowId
+          `);
+      } else {
+        await new sql.Request(transaction)
+          .input('ApplicationId', sql.BigInt, applicationId)
+          .input('Status', sql.NVarChar(50), status)
+          .input('AssignedTo', sql.NVarChar(200), assignedTo)
+          .query(`
+            INSERT INTO dbo.EOI_Workflow (
+              application_id, stage_number, stage_name, status,
+              assigned_to, started_at, completed_at, updated_at
+            )
+            VALUES (
+              @ApplicationId, 4, N'Auto-approval (where eligible)', @Status,
+              @AssignedTo, SYSUTCDATETIME(),
+              CASE WHEN @Status IN (N'Completed', N'Rejected')
+                THEN SYSUTCDATETIME() ELSE NULL END,
+              SYSUTCDATETIME()
+            )
+          `);
+      }
+
+      await insertDecision(transaction, applicationId, status === 'Rejected' ? 'Close' : 'Follow Up', comment, assignedTo);
+      await transaction.commit();
+      res.json({ status, fail_count: Number(counts.fail_count), pending_count: Number(counts.pending_count) });
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/applications/:id/decisions', async (req, res, next) => {
+  try {
+    const applicationId = Number(req.params.id);
+    const action = String(req.body?.recommendedAction || '').trim();
+    const reason = String(req.body?.decisionReason || '').trim();
+    const reviewerId = req.body?.reviewerId == null ? null : String(req.body.reviewerId).trim();
+    const reviewerIdValue = parseUserId(reviewerId);
+    const isFinal = req.body?.isFinal === true;
+    if (!Number.isSafeInteger(applicationId) || applicationId < 1) {
+      const error = new Error('Invalid application id');
+      error.status = 400;
+      throw error;
+    }
+    if (!decisionActions.has(action) || !reason) {
+      const error = new Error('Decision action and reason are required');
+      error.status = 400;
+      throw error;
+    }
+
+    const pool = await getPool();
+    const transaction = new sql.Transaction(pool);
+    await transaction.begin();
+    try {
+      const application = await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .query('SELECT application_id FROM dbo.EOI_Applications WHERE application_id = @ApplicationId');
+      if (!application.recordset.length) {
+        const error = new Error('Application not found');
+        error.status = 404;
+        throw error;
+      }
+
+      if (reviewerIdValue) {
+        const user = await new sql.Request(transaction)
+          .input('UserId', sql.BigInt, reviewerIdValue)
+          .query('SELECT user_id FROM dbo.App_Users WHERE user_id = @UserId AND is_active = 1');
+        if (!user.recordset.length) {
+          const error = new Error('Reviewer not found');
+          error.status = 400;
+          throw error;
+        }
+      }
+
+      await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .input('RecommendedAction', sql.NVarChar(40), action)
+        .input('DecisionReason', sql.NVarChar(sql.MAX), reason)
+        .input('ReviewerId', sql.NVarChar(200), reviewerId)
+        .input('IsFinal', sql.Bit, isFinal)
+        .query(`
+          INSERT INTO dbo.EOI_Decisions (
+            application_id, recommended_action, decision_reason,
+            is_final, reviewer_id, reviewed_at, created_at
+          )
+          VALUES (
+            @ApplicationId, @RecommendedAction, @DecisionReason,
+            @IsFinal, @ReviewerId, SYSUTCDATETIME(), SYSUTCDATETIME()
+          )
+        `);
+
+      const stageSix = await new sql.Request(transaction)
+        .input('ApplicationId', sql.BigInt, applicationId)
+        .query(`
+          SELECT TOP (1) workflow_id
+          FROM dbo.EOI_Workflow
+          WHERE application_id = @ApplicationId AND stage_number = 6
+          ORDER BY workflow_id DESC
+        `);
+
+      if (stageSix.recordset.length) {
+        await new sql.Request(transaction)
+          .input('ApplicationId', sql.BigInt, applicationId)
+          .input('WorkflowId', sql.BigInt, stageSix.recordset[0].workflow_id)
+          .input('AssignedTo', sql.NVarChar(200), reviewerId)
+          .query(`
+            UPDATE dbo.EOI_Workflow
+            SET status = N'Completed',
+                assigned_to = COALESCE(@AssignedTo, assigned_to),
+                completed_at = COALESCE(completed_at, SYSUTCDATETIME()),
+                updated_at = SYSUTCDATETIME()
+            WHERE application_id = @ApplicationId AND workflow_id = @WorkflowId
+          `);
+      } else {
+        await new sql.Request(transaction)
+          .input('ApplicationId', sql.BigInt, applicationId)
+          .input('AssignedTo', sql.NVarChar(200), reviewerId)
+          .query(`
+            INSERT INTO dbo.EOI_Workflow (
+              application_id, stage_number, stage_name, status,
+              assigned_to, started_at, completed_at, updated_at
+            )
+            VALUES (
+              @ApplicationId, 6, N'Code Decision & Notify', N'Completed',
+              @AssignedTo, SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME()
+            )
+          `);
+      }
+      await transaction.commit();
+      res.status(201).json({ recommended_action: action, is_final: isFinal });
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
   } catch (error) {
     next(error);
   }

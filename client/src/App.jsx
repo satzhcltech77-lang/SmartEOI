@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 
-const pages = ['Dashboard', 'EOI Cases', 'Underwriting', 'Audit Trail', 'Rule Configuration'];
+const pages = [
+  { label: 'Dashboard', icon: 'bi-grid-1x2-fill' },
+  { label: 'EOI Cases', icon: 'bi-file-earmark-text-fill' },
+  { label: 'Underwriting', icon: 'bi-shield-check' },
+  { label: 'Audit Details', icon: 'bi-clock-history' }
+];
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -38,6 +43,18 @@ function answerLabel(value) {
   return match ? match[2] : String(value);
 }
 
+function workflowStageLabel(stageNumber, fallback) {
+  const labels = {
+    1: 'EOI Request',
+    2: 'Receipt & Intake',
+    3: 'EOI Analyst Review (E&B)',
+    4: 'Auto-approval (where eligible)',
+    5: 'Medical Underwriting Review',
+    6: 'Code Decision & Notify'
+  };
+  return labels[Number(stageNumber)] || fallback || 'Workflow stage';
+}
+
 function WorkflowStatus({ status }) {
   const normalized = String(status || '').toLowerCase().replaceAll(' ', '-');
   return <span className={`workflow-badge ${normalized}`}>{status || 'Not available'}</span>;
@@ -61,6 +78,31 @@ export default function App() {
   const [rules, setRules] = useState([]);
   const [ruleResults, setRuleResults] = useState([]);
   const [search, setSearch] = useState('');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth <= 760);
+  const [theme, setTheme] = useState(() => localStorage.getItem('smarteoi-theme') || 'light');
+  const [users, setUsers] = useState([]);
+  const [activeUser, setActiveUser] = useState(null);
+  const [workflowActionStatus, setWorkflowActionStatus] = useState('Pending');
+  const [workflowAssignedTo, setWorkflowAssignedTo] = useState('');
+  const [workflowComment, setWorkflowComment] = useState('');
+  const [workflowDecision, setWorkflowDecision] = useState('Follow Up');
+  const [workflowActionLoading, setWorkflowActionLoading] = useState(false);
+  const [workflowActionError, setWorkflowActionError] = useState('');
+  const [workflowActionMessage, setWorkflowActionMessage] = useState('');
+
+  useEffect(() => {
+    document.documentElement.dataset.bsTheme = theme;
+    localStorage.setItem('smarteoi-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    api('/api/users')
+      .then(records => {
+        setUsers(records);
+        setActiveUser(records[0] || null);
+      })
+      .catch(error => setError(error.message));
+  }, []);
 
   useEffect(() => {
     Promise.all([api('/api/dashboard/summary'), api('/api/dashboard/workflow'), api('/api/dashboard/priority-queue')])
@@ -104,9 +146,132 @@ export default function App() {
       .finally(() => setCaseLoading(false));
   }, [selectedId]);
 
+  const latestCaseWorkflow = caseWorkflow.find(row => row.is_latest);
+
+  useEffect(() => {
+    if (!latestCaseWorkflow) return;
+    setWorkflowActionStatus(latestCaseWorkflow.status || 'Pending');
+    setWorkflowAssignedTo(latestCaseWorkflow.assigned_to ? String(latestCaseWorkflow.assigned_to) : '');
+  }, [latestCaseWorkflow?.workflow_id, latestCaseWorkflow?.status, latestCaseWorkflow?.assigned_to]);
+
+  async function refreshCaseWorkflow() {
+    if (!selectedId) return;
+    const records = await api(`/api/applications/${selectedId}/workflow`);
+    setCaseWorkflow(records);
+  }
+
+  async function saveWorkflowAction(event) {
+    event.preventDefault();
+    if (!latestCaseWorkflow) return;
+    setWorkflowActionLoading(true);
+    setWorkflowActionError('');
+    setWorkflowActionMessage('');
+    try {
+      await api(`/api/applications/${selectedId}/workflow/${latestCaseWorkflow.workflow_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: workflowActionStatus,
+          assignedTo: workflowAssignedTo || null,
+          comment: workflowComment,
+          decisionAction: workflowDecision
+        })
+      });
+      await refreshCaseWorkflow();
+      setWorkflowComment('');
+      setWorkflowActionMessage('Workflow update saved.');
+    } catch (error) {
+      setWorkflowActionError(error.message);
+    } finally {
+      setWorkflowActionLoading(false);
+    }
+  }
+
+  async function advanceWorkflow() {
+    if (!selectedId) return;
+    setWorkflowActionLoading(true);
+    setWorkflowActionError('');
+    setWorkflowActionMessage('');
+    try {
+      const result = await api(`/api/applications/${selectedId}/workflow/advance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          assignedTo: workflowAssignedTo || null,
+          comment: workflowComment
+        })
+      });
+      await refreshCaseWorkflow();
+      setWorkflowComment('');
+      setWorkflowActionMessage(result.message);
+    } catch (error) {
+      setWorkflowActionError(error.message);
+    } finally {
+      setWorkflowActionLoading(false);
+    }
+  }
+
+  async function runAutoApproval() {
+    if (!selectedId) return;
+    setWorkflowActionLoading(true);
+    setWorkflowActionError('');
+    setWorkflowActionMessage('');
+    try {
+      const result = await api(`/api/applications/${selectedId}/workflow/auto-evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          assignedTo: workflowAssignedTo || null,
+          comment: workflowComment
+        })
+      });
+      await refreshCaseWorkflow();
+      setWorkflowComment('');
+      setWorkflowActionMessage(`Auto-approval evaluation completed: ${result.status}.`);
+    } catch (error) {
+      setWorkflowActionError(error.message);
+    } finally {
+      setWorkflowActionLoading(false);
+    }
+  }
+
+  async function saveFinalDecision() {
+    if (!selectedId || !workflowComment.trim()) {
+      setWorkflowActionError('A decision reason is required.');
+      return;
+    }
+    setWorkflowActionLoading(true);
+    setWorkflowActionError('');
+    setWorkflowActionMessage('');
+    try {
+      await api(`/api/applications/${selectedId}/decisions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recommendedAction: workflowDecision,
+          decisionReason: workflowComment,
+          reviewerId: workflowAssignedTo || null,
+          isFinal: true
+        })
+      });
+      await refreshCaseWorkflow();
+      setWorkflowComment('');
+      setWorkflowActionMessage('Final decision saved.');
+    } catch (error) {
+      setWorkflowActionError(error.message);
+    } finally {
+      setWorkflowActionLoading(false);
+    }
+  }
+
   function openApplication(application) {
     setSelectedId(application.application_id);
     setPage('Case Details');
+  }
+
+  function logout() {
+    setActiveUser(null);
+    setPage('Dashboard');
   }
 
   function exportCase() {
@@ -130,11 +295,43 @@ export default function App() {
   }
 
   return (
-    <div>
-      <header className="top"><strong>☰ SmartEOI</strong><span className="grow" /><span>Azure SQL</span></header>
-      <div className="layout">
-        <nav>{pages.map(name => <button key={name} className={name === page ? 'active' : ''} onClick={() => setPage(name)}>{name}</button>)}</nav>
-        <main>
+    <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${theme === 'dark' ? 'theme-dark' : ''}`}>
+      <aside className="sidebar">
+        <div className="brand"><i className="bi bi-shield-check-fill" /><span>SmartEOI</span></div>
+        <nav>
+          {pages.map(item => <button key={item.label} className={item.label === page ? 'active' : ''} onClick={() => setPage(item.label)}>
+            <i className={`bi ${item.icon}`} /><span>{item.label}</span>
+          </button>)}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="theme-switcher">
+            <button className={theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}><i className="bi bi-sun-fill" /> Light</button>
+            <button className={theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}><i className="bi bi-moon-fill" /> Dark</button>
+          </div>
+          <div className="sidebar-user">
+            <div className="avatar">{activeUser?.display_name?.slice(0, 1) || activeUser?.username?.slice(0, 1) || '?'}</div>
+            <div><strong>{activeUser?.display_name || activeUser?.username || 'Signed out'}</strong><small>{activeUser?.user_role || 'No active user'}</small></div>
+          </div>
+          <button className="logout-button" onClick={logout}><i className="bi bi-box-arrow-right" /> Logout</button>
+        </div>
+      </aside>
+      <div className="app-content">
+        <header className="top-header">
+          <button className="menu-toggle" aria-label="Toggle navigation" onClick={() => setSidebarCollapsed(value => !value)}><i className="bi bi-list" /></button>
+          <div className="breadcrumb-header">
+            <span>Dashboard</span><i className="bi bi-chevron-right" />
+            <span>{page === 'Case Details' ? 'EOI Cases' : page}</span>
+            {page === 'Case Details' && <><i className="bi bi-chevron-right" /><strong>Case Details</strong></>}
+          </div>
+          <div className="header-actions">
+            <button className="icon-button" aria-label="Notifications"><i className="bi bi-bell-fill" /><span>3</span></button>
+            <details className="profile-menu">
+              <summary><span className="avatar small">{activeUser?.display_name?.slice(0, 1) || activeUser?.username?.slice(0, 1) || '?'}</span><span>{activeUser?.display_name || activeUser?.username || 'Signed out'}</span><i className="bi bi-chevron-down" /></summary>
+              <div><strong>{activeUser?.display_name || activeUser?.username || 'Signed out'}</strong><small>{activeUser?.email || 'No email'}</small><button onClick={logout}>Logout</button></div>
+            </details>
+          </div>
+        </header>
+        <main className="page-content">
           {error && <div className="error" role="alert">{error}</div>}
           {page === 'Dashboard' && (
             <>
@@ -212,9 +409,48 @@ export default function App() {
                   {caseWorkflow.length > 0 && <div className="workflow-stage-list">
                     {caseWorkflow.map(row => <div className={`workflow-stage ${row.is_latest ? 'latest' : ''}`} key={row.workflow_id}>
                       <div className={`workflow-stage-number ${row.status?.toLowerCase().replaceAll(' ', '-')}`}>{row.is_latest ? row.stage_number : row.status?.toLowerCase() === 'completed' ? '✓' : row.stage_number}</div>
-                      <div><strong>{row.stage_number}. {row.stage_name}</strong><div><WorkflowStatus status={row.status} /></div><small>{row.completed_at ? formatDate(row.completed_at) : row.started_at ? formatDate(row.started_at) : '—'}</small></div>
+                      <div><strong>{row.stage_number}. {workflowStageLabel(row.stage_number, row.stage_name)}</strong><div><WorkflowStatus status={row.status} /></div><small>{row.completed_at ? formatDate(row.completed_at) : row.started_at ? formatDate(row.started_at) : '—'}</small></div>
                     </div>)}
                   </div>}
+                </div>
+
+                <div className="card workflow-actions">
+                  <div className="card-heading-row">
+                    <h2>Workflow Actions</h2>
+                    {latestCaseWorkflow && <span className="current-stage">Current stage: {workflowStageLabel(latestCaseWorkflow.stage_number, latestCaseWorkflow.stage_name)}</span>}
+                  </div>
+                  {!latestCaseWorkflow && <div className="empty">No workflow stage is available for action.</div>}
+                  {latestCaseWorkflow && <form onSubmit={saveWorkflowAction}>
+                    <div className="workflow-action-grid">
+                      <label>Status
+                        <select value={workflowActionStatus} onChange={event => setWorkflowActionStatus(event.target.value)}>
+                          {['Completed', 'In Progress', 'Pending', 'Rejected'].map(status => <option key={status}>{status}</option>)}
+                        </select>
+                      </label>
+                      <label>Assigned To
+                        <select value={workflowAssignedTo} onChange={event => setWorkflowAssignedTo(event.target.value)}>
+                          <option value="">Unassigned</option>
+                          {users.map(user => <option key={user.user_id} value={user.user_id}>{user.display_name || user.username}</option>)}
+                        </select>
+                      </label>
+                      <label>Decision Action
+                        <select value={workflowDecision} onChange={event => setWorkflowDecision(event.target.value)}>
+                          {['Approve', 'Close', 'Follow Up', 'Send to Underwriting'].map(action => <option key={action}>{action}</option>)}
+                        </select>
+                      </label>
+                      <label className="full">Comments / Review Decision
+                        <textarea value={workflowComment} onChange={event => setWorkflowComment(event.target.value)} placeholder="Enter review comments or decision reason" />
+                      </label>
+                    </div>
+                    <div className="workflow-action-buttons">
+                      <button className="btn primary" disabled={workflowActionLoading}>{workflowActionLoading ? 'Saving...' : 'Save Workflow Update'}</button>
+                      <button type="button" className="btn" disabled={workflowActionLoading} onClick={advanceWorkflow}>Complete & Advance</button>
+                      <button type="button" className="btn" disabled={workflowActionLoading} onClick={runAutoApproval}>Run Auto-Approval</button>
+                      <button type="button" className="btn" disabled={workflowActionLoading} onClick={saveFinalDecision}>Save Final Decision</button>
+                    </div>
+                    {workflowActionError && <div className="error" role="alert">{workflowActionError}</div>}
+                    {workflowActionMessage && <div className="status" role="status">{workflowActionMessage}</div>}
+                  </form>}
                 </div>
 
                 <div className="case-detail-grid">
@@ -283,7 +519,7 @@ export default function App() {
             </>
           )}
           {page === 'Underwriting' && <Underwriting setError={setError} />}
-          {page === 'Audit Trail' && <><h1>Audit Trail</h1><div className="card">Audit records are available through the database-backed audit API.</div></>}
+          {page === 'Audit Details' && <><h1>Audit Details</h1><div className="card">Audit records are available through the database-backed audit API.</div></>}
           {page === 'Rule Configuration' && (
             <>
               <h1>Rule Configuration</h1><div className="sub">Admin configuration view</div>
