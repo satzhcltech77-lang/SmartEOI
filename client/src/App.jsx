@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-const pages = ['Dashboard', 'EOI Cases', 'Case Details', 'Underwriting', 'Audit Trail', 'Rule Configuration'];
+const pages = ['Dashboard', 'EOI Cases', 'Underwriting', 'Audit Trail', 'Rule Configuration'];
 
 async function api(path, options) {
   const response = await fetch(path, options);
