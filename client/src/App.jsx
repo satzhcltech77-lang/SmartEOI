@@ -263,7 +263,7 @@ function Underwriting({ setError }) {
           <label>Recommendation<textarea value={draft.recommendation || ''} maxLength="500" onChange={event => updateDraft('recommendation', event.target.value)} /></label>
           <div className="form-actions">
             <button type="button" className="btn" onClick={copyEmail}>Copy email</button>
-            <button className="btn primary" disabled={saving}>{saving ? 'Saving...' : 'Save underwriting details'}</button>
+            <button className="btn primary" disabled={saving}>{saving ? 'Verifying...' : 'Verify and Notify'}</button>
           </div>
           {status && <div className="status" role="status">{status}</div>}
           <div className="draft-note">Draft only. No email is sent. Human review is required before customer communication.</div>
